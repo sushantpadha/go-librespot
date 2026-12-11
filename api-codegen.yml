@@ -10,3 +10,7 @@ compatibility:
   # type name keeps "unknown" and "" out of the package scope as bare Unknown
   # and Empty.
   always-prefix-enum-values: true
+output-options:
+  # /browse/{operation} is routed by hand (daemon/browse_api.go); the spec only
+  # documents it.
+  exclude-operation-ids: [ browse ]

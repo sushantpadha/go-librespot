@@ -1410,19 +1410,26 @@ func (p *AppPlayer) skipNext(track *connectpb.ContextTrack) error {
 		return fmt.Errorf("cannot skip to %s: %w", track.GetUri(), ErrNoContext)
 	}
 
+	p.jumpTo("skip to "+track.GetUri(), delay, noReply, func(ctx context.Context, list *tracks.List) error {
+		return list.TrySeekTo(ctx, track)
+	})
+
+	return nil
+}
+
+// jumpTo moves the list with walk and starts the track it lands on.
+func (p *AppPlayer) jumpTo(name string, delay time.Duration, reply replyTo, walk func(ctx context.Context, list *tracks.List) error) {
 	// Skipping straight to a chosen track is a jump, so the DJ introduces it
 	// with its jump line rather than the one for arriving in sequence.
 	p.narrationJumped = true
 	p.loadGen++
 
-	p.listJob("skip to "+track.GetUri(), classLoad, nil,
-		func(ctx context.Context, list *tracks.List) error {
-			return list.TrySeekTo(ctx, track)
-		},
+	p.listJobReply(name, classLoad, nil, reply, walk,
 		func(p *AppPlayer, snap *tracks.Snapshot, err error) {
 			if err != nil {
 				p.narrationJumped = false
 				p.app.log.WithError(err).Warn("failed skipping to track")
+				reply.done(nil, err)
 				return
 			}
 
@@ -1436,8 +1443,6 @@ func (p *AppPlayer) skipNext(track *connectpb.ContextTrack) error {
 				}
 			})
 		})
-
-	return nil
 }
 
 // maxConsecutiveUnplayableSkips caps how many refused/restricted tracks advanceNext will skip

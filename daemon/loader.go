@@ -101,9 +101,21 @@ func (p *AppPlayer) listJob(name string, class loaderClass, nextHint []*connectp
 	walk func(ctx context.Context, list *tracks.List) error,
 	commit func(p *AppPlayer, snap *tracks.Snapshot, err error),
 ) {
+	p.listJobReply(name, class, nextHint, noReply, walk, commit)
+}
+
+// listJobReply is listJob for a job an API caller waits on. reply is answered
+// with the job's error when it is dropped, superseded or fails before commit;
+// commit answers it otherwise, and whatever commit leaves unanswered is
+// answered with success.
+func (p *AppPlayer) listJobReply(name string, class loaderClass, nextHint []*connectpb.ContextTrack, reply replyTo,
+	walk func(ctx context.Context, list *tracks.List) error,
+	commit func(p *AppPlayer, snap *tracks.Snapshot, err error),
+) {
 	list := p.state.tracks
 	if list == nil {
 		commit(p, nil, ErrNoContext)
+		reply.done(nil, ErrNoContext)
 		return
 	}
 
@@ -111,6 +123,7 @@ func (p *AppPlayer) listJob(name string, class loaderClass, nextHint []*connectp
 		name:  name,
 		class: class,
 		gen:   p.generation(class),
+		reply: reply,
 		run: func(ctx context.Context) loaderResult {
 			if err := walk(ctx, list); err != nil {
 				return loaderResult{

@@ -2,6 +2,7 @@ package tracks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -445,6 +446,88 @@ func (tl *List) UpcomingQueue() []*connectpb.ContextTrack {
 		return slices.Clone(tl.queue[1:])
 	}
 	return slices.Clone(tl.queue)
+}
+
+var (
+	// ErrNoUpcoming reports that an index names no upcoming track, or not one
+	// of the kind the caller asked for.
+	ErrNoUpcoming = errors.New("no such upcoming track")
+
+	// ErrUpcomingChanged reports that the upcoming track at an index is not the
+	// one the caller named: what comes next changed since it last looked.
+	ErrUpcomingChanged = errors.New("upcoming track changed")
+)
+
+// upcomingQueue returns where the queued tracks still to play start in the
+// queue, and how many there are.
+func (tl *List) upcomingQueue() (start, n int) {
+	if tl.playingQueue {
+		start = 1
+	}
+	return start, len(tl.queue) - start
+}
+
+func (tl *List) uriOf(track *connectpb.ContextTrack) string {
+	return librespot.ContextTrackToProvidedTrack(tl.ctx.Type(), track).Uri
+}
+
+// RemoveFromQueue removes the queued track at index of the upcoming tracks, as
+// NextTracks lists them: the queued tracks first, then the context. uri must
+// name the track found there.
+func (tl *List) RemoveFromQueue(index int, uri string) error {
+	start, n := tl.upcomingQueue()
+	if index < 0 || index >= n {
+		return ErrNoUpcoming
+	}
+
+	i := start + index
+	if tl.uriOf(tl.queue[i]) != uri {
+		return ErrUpcomingChanged
+	}
+
+	tl.queue = slices.Delete(tl.queue, i, i+1)
+	return nil
+}
+
+// SkipToUpcoming positions the list on the track at index of the upcoming
+// tracks, as NextTracks lists them. Queued tracks before it are dropped, and
+// context tracks before it skipped; jumping to a context track so drops the
+// whole queue. uri must name the track found there.
+func (tl *List) SkipToUpcoming(ctx context.Context, index int, uri string) error {
+	start, n := tl.upcomingQueue()
+	if index < 0 {
+		return ErrNoUpcoming
+	}
+
+	if index < n {
+		i := start + index
+		if tl.uriOf(tl.queue[i]) != uri {
+			return ErrUpcomingChanged
+		}
+
+		tl.queue = tl.queue[i:]
+		tl.playingQueue = true
+		return nil
+	}
+
+	iter := tl.tracks.iterHere()
+	for range index - n + 1 {
+		if !iter.next(ctx) {
+			if err := iter.error(); err != nil {
+				return err
+			}
+			return ErrNoUpcoming
+		}
+	}
+
+	if tl.uriOf(iter.get().item) != uri {
+		return ErrUpcomingChanged
+	}
+
+	tl.queue = nil
+	tl.playingQueue = false
+	tl.tracks.move(iter)
+	return nil
 }
 
 func (tl *List) SetPlayingQueue(val bool) {

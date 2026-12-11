@@ -18,6 +18,7 @@ import (
 	"github.com/coder/websocket"
 	librespot "github.com/devgianlu/go-librespot"
 	"github.com/devgianlu/go-librespot/spclient"
+	"github.com/devgianlu/go-librespot/tracks"
 	"github.com/stretchr/testify/require"
 )
 
@@ -572,6 +573,87 @@ func TestApiAddToQueue(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, resp.StatusCode)
 		ts.requireNoRequest()
 	})
+}
+
+func TestApiQueue(t *testing.T) {
+	t.Run("defaults the limit", func(t *testing.T) {
+		ts := newTestServer(t, okReply)
+
+		resp := ts.do(http.MethodGet, "/player/queue", nil)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+
+		req := ts.request()
+		require.Equal(t, ApiRequestTypeQueue, req.Type)
+		require.Equal(t, 20, req.Data)
+	})
+
+	t.Run("forwards the limit", func(t *testing.T) {
+		ts := newTestServer(t, okReply)
+
+		resp := ts.do(http.MethodGet, "/player/queue?limit=0", nil)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Equal(t, 0, ts.request().Data)
+	})
+
+	t.Run("encodes the listing", func(t *testing.T) {
+		ts := newTestServer(t, func(ApiRequest) (any, error) {
+			return &ApiQueue{Tracks: []ApiQueueTrack{{Uri: "spotify:track:xxx", Name: "Song", Artists: []string{"A"}, Provider: QueueTrackProviderQueue}}}, nil
+		})
+
+		resp := ts.do(http.MethodGet, "/player/queue", nil)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.JSONEq(t, `{"tracks":[{"uri":"spotify:track:xxx","name":"Song","artists":["A"],"provider":"queue"}]}`, body(t, resp))
+	})
+
+	for _, query := range []string{"limit=-1", "limit=abc"} {
+		t.Run("rejects "+query, func(t *testing.T) {
+			ts := newTestServer(t, okReply)
+
+			resp := ts.do(http.MethodGet, "/player/queue?"+query, nil)
+			require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+			ts.requireNoRequest()
+		})
+	}
+}
+
+func TestApiQueueItemCommands(t *testing.T) {
+	for path, typ := range map[string]ApiRequestType{
+		"/player/queue/remove": ApiRequestTypeQueueRemove,
+		"/player/skip_to":      ApiRequestTypeSkipTo,
+	} {
+		t.Run(path, func(t *testing.T) {
+			ts := newTestServer(t, okReply)
+
+			resp := ts.do(http.MethodPost, path, map[string]any{"index": 3, "uri": "spotify:track:xxx"})
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+
+			req := ts.request()
+			require.Equal(t, typ, req.Type)
+			require.Equal(t, ApiQueueItem{Index: 3, Uri: "spotify:track:xxx"}, req.Data)
+
+			for _, bad := range []any{
+				map[string]any{"index": 0, "uri": ""},
+				map[string]any{"index": -1, "uri": "spotify:track:xxx"},
+				"{",
+			} {
+				resp := ts.do(http.MethodPost, path, bad)
+				require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+			}
+			ts.requireNoRequest()
+		})
+	}
+
+	for err, want := range map[error]int{
+		tracks.ErrNoUpcoming:      http.StatusBadRequest,
+		tracks.ErrUpcomingChanged: http.StatusConflict,
+	} {
+		t.Run(err.Error(), func(t *testing.T) {
+			ts := newTestServer(t, func(ApiRequest) (any, error) { return nil, err })
+
+			resp := ts.do(http.MethodPost, "/player/skip_to", map[string]any{"index": 0, "uri": "spotify:track:xxx"})
+			require.Equal(t, want, resp.StatusCode)
+		})
+	}
 }
 
 func TestApiLibraryPlaylists(t *testing.T) {

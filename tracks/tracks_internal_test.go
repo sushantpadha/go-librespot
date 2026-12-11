@@ -268,6 +268,94 @@ func (suite *TrackListInternalSuite) TestSeekToQueuedTrackWithoutUid() {
 	suite.Equal("spotify:track:queued2", suite.list.CurrentTrack().Uri)
 }
 
+func uris(tracks []*connectpb.ProvidedTrack) []string {
+	out := make([]string, len(tracks))
+	for i, t := range tracks {
+		out[i] = t.Uri
+	}
+	return out
+}
+
+// queueOf2 plays context track 0 with q1 and q2 queued behind it, so the
+// upcoming tracks are q1, q2, c1, c2, c3, c4.
+func (suite *TrackListInternalSuite) queueOf2() {
+	suite.playingContext(5)
+	suite.list.AddToQueue(queued("q1", "spotify:track:queued1"))
+	suite.list.AddToQueue(queued("q2", "spotify:track:queued2"))
+	suite.Require().Equal(
+		[]string{"spotify:track:queued1", "spotify:track:queued2", trackUri(1), trackUri(2), trackUri(3), trackUri(4)},
+		uris(suite.list.NextTracks(context.Background(), nil)))
+}
+
+func (suite *TrackListInternalSuite) TestRemoveFromQueue() {
+	suite.queueOf2()
+
+	suite.ErrorIs(suite.list.RemoveFromQueue(2, trackUri(1)), ErrNoUpcoming, "a context track is not queued")
+	suite.ErrorIs(suite.list.RemoveFromQueue(-1, "spotify:track:queued1"), ErrNoUpcoming)
+	suite.ErrorIs(suite.list.RemoveFromQueue(0, "spotify:track:queued2"), ErrUpcomingChanged)
+
+	suite.NoError(suite.list.RemoveFromQueue(1, "spotify:track:queued2"))
+	suite.Equal([]string{"spotify:track:queued1", trackUri(1), trackUri(2), trackUri(3), trackUri(4)},
+		uris(suite.list.NextTracks(context.Background(), nil)))
+	suite.Equal(trackUri(0), suite.list.CurrentTrack().Uri, "the current track is left alone")
+}
+
+// While a queued track plays, index 0 is the one after it, not itself.
+func (suite *TrackListInternalSuite) TestRemoveFromQueueWhileQueuePlaying() {
+	suite.queueOf2()
+	suite.Require().True(suite.list.GoNext(context.Background()))
+	suite.Require().Equal("spotify:track:queued1", suite.list.CurrentTrack().Uri)
+
+	suite.ErrorIs(suite.list.RemoveFromQueue(0, "spotify:track:queued1"), ErrUpcomingChanged)
+	suite.NoError(suite.list.RemoveFromQueue(0, "spotify:track:queued2"))
+
+	suite.Equal("spotify:track:queued1", suite.list.CurrentTrack().Uri)
+	suite.Equal(trackUri(1), uris(suite.list.NextTracks(context.Background(), nil))[0])
+}
+
+func (suite *TrackListInternalSuite) TestSkipToUpcomingQueuedTrack() {
+	suite.queueOf2()
+
+	suite.NoError(suite.list.SkipToUpcoming(context.Background(), 1, "spotify:track:queued2"))
+	suite.Equal("spotify:track:queued2", suite.list.CurrentTrack().Uri)
+	suite.Equal([]string{trackUri(1), trackUri(2), trackUri(3), trackUri(4)},
+		uris(suite.list.NextTracks(context.Background(), nil)), "q1 was dropped")
+
+	// Next carries on into the context; prev goes back to the context track
+	// that was playing.
+	suite.True(suite.list.GoNext(context.Background()))
+	suite.Equal(trackUri(1), suite.list.CurrentTrack().Uri)
+	suite.True(suite.list.GoPrev())
+	suite.Equal(trackUri(0), suite.list.CurrentTrack().Uri)
+}
+
+func (suite *TrackListInternalSuite) TestSkipToUpcomingContextTrack() {
+	suite.queueOf2()
+
+	suite.NoError(suite.list.SkipToUpcoming(context.Background(), 3, trackUri(2)))
+	suite.Equal(trackUri(2), suite.list.CurrentTrack().Uri)
+	suite.Equal(&connectpb.ContextIndex{Page: 0, Track: 2}, suite.list.Index())
+	suite.Equal([]string{trackUri(3), trackUri(4)},
+		uris(suite.list.NextTracks(context.Background(), nil)), "the queue was dropped")
+	suite.Equal([]string{trackUri(0), trackUri(1)}, uris(suite.list.PrevTracks()), "c1 was skipped")
+
+	suite.True(suite.list.GoNext(context.Background()))
+	suite.Equal(trackUri(3), suite.list.CurrentTrack().Uri)
+}
+
+func (suite *TrackListInternalSuite) TestSkipToUpcomingRejectsBadEntries() {
+	suite.queueOf2()
+
+	suite.ErrorIs(suite.list.SkipToUpcoming(context.Background(), -1, trackUri(1)), ErrNoUpcoming)
+	suite.ErrorIs(suite.list.SkipToUpcoming(context.Background(), 6, trackUri(5)), ErrNoUpcoming, "past the end of the context")
+	suite.ErrorIs(suite.list.SkipToUpcoming(context.Background(), 0, "spotify:track:queued2"), ErrUpcomingChanged)
+	suite.ErrorIs(suite.list.SkipToUpcoming(context.Background(), 2, trackUri(2)), ErrUpcomingChanged)
+
+	// A refused jump leaves everything where it was.
+	suite.Equal(trackUri(0), suite.list.CurrentTrack().Uri)
+	suite.Len(suite.list.NextTracks(context.Background(), nil), 6)
+}
+
 // A snapshot leaves the list behind: it is read from another goroutine while
 // the list carries on being queued into and walked, so it must share nothing —
 // least of all the metadata map ContextTrackToProvidedTrack hands straight over.

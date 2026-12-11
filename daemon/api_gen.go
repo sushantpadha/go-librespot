@@ -13,6 +13,12 @@ import (
 	"github.com/oapi-codegen/runtime"
 )
 
+// Defines values for QueueTrackProvider.
+const (
+	QueueTrackProviderContext QueueTrackProvider = "context"
+	QueueTrackProviderQueue   QueueTrackProvider = "queue"
+)
+
 // Defines values for TrackCodec.
 const (
 	TrackCodecAac     TrackCodec = "aac"
@@ -187,6 +193,38 @@ type ApiPlaylistRemoveTrack struct {
 	// Uri URI of the track or episode to remove
 	Uri string `json:"uri"`
 }
+
+// ApiQueue What plays after the current track, in play order
+type ApiQueue struct {
+	Tracks []ApiQueueTrack `json:"tracks"`
+}
+
+// ApiQueueItem Names an entry of the /player/queue listing: its index there and, as a guard against the listing having changed since, its uri
+type ApiQueueItem struct {
+	// Index Position of the entry in the /player/queue listing
+	Index int `json:"index"`
+
+	// Uri URI of the entry at that position
+	Uri string `json:"uri"`
+}
+
+// ApiQueueTrack A track that plays after the current one
+type ApiQueueTrack struct {
+	// Artists Artist names (the show name for an episode), empty when unknown
+	Artists []string `json:"artists"`
+
+	// Name Track name, empty when its metadata could not be fetched
+	Name string `json:"name"`
+
+	// Provider queue for a track the user queued, context for one coming up from the playing context
+	Provider QueueTrackProvider `json:"provider"`
+
+	// Uri Track URI
+	Uri string `json:"uri"`
+}
+
+// QueueTrackProvider queue for a track the user queued, context for one coming up from the playing context
+type QueueTrackProvider string
 
 // ApiRepeatContext A toggle repeating context payload
 type ApiRepeatContext struct {
@@ -402,6 +440,12 @@ type PlaylistContainsParams struct {
 	Uris []string `form:"uris" json:"uris"`
 }
 
+// PlayerQueueParams defines parameters for PlayerQueue.
+type PlayerQueueParams struct {
+	// Limit Maximum number of context tracks to list
+	Limit int `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
 // SetLikedJSONRequestBody defines body for SetLiked for application/json ContentType.
 type SetLikedJSONRequestBody = ApiSetLiked
 
@@ -423,6 +467,9 @@ type PlayerOutputJSONRequestBody = ApiOutput
 // PlayerPlayJSONRequestBody defines body for PlayerPlay for application/json ContentType.
 type PlayerPlayJSONRequestBody = ApiPlay
 
+// PlayerQueueRemoveJSONRequestBody defines body for PlayerQueueRemove for application/json ContentType.
+type PlayerQueueRemoveJSONRequestBody = ApiQueueItem
+
 // PlayerRepeatContextJSONRequestBody defines body for PlayerRepeatContext for application/json ContentType.
 type PlayerRepeatContextJSONRequestBody = ApiRepeatContext
 
@@ -434,6 +481,9 @@ type PlayerSeekJSONRequestBody = ApiSeek
 
 // PlayerShuffleContextJSONRequestBody defines body for PlayerShuffleContext for application/json ContentType.
 type PlayerShuffleContextJSONRequestBody = ApiShuffleContext
+
+// PlayerSkipToJSONRequestBody defines body for PlayerSkipTo for application/json ContentType.
+type PlayerSkipToJSONRequestBody = ApiQueueItem
 
 // PlayerSetVolumeJSONRequestBody defines body for PlayerSetVolume for application/json ContentType.
 type PlayerSetVolumeJSONRequestBody = ApiSetVolume
@@ -495,6 +545,12 @@ type ServerInterface interface {
 	// (POST /player/prev)
 	PlayerPrev(w http.ResponseWriter, r *http.Request)
 
+	// (GET /player/queue)
+	PlayerQueue(w http.ResponseWriter, r *http.Request, params PlayerQueueParams)
+
+	// (POST /player/queue/remove)
+	PlayerQueueRemove(w http.ResponseWriter, r *http.Request)
+
 	// (POST /player/repeat_context)
 	PlayerRepeatContext(w http.ResponseWriter, r *http.Request)
 
@@ -509,6 +565,9 @@ type ServerInterface interface {
 
 	// (POST /player/shuffle_context)
 	PlayerShuffleContext(w http.ResponseWriter, r *http.Request)
+
+	// (POST /player/skip_to)
+	PlayerSkipTo(w http.ResponseWriter, r *http.Request)
 
 	// (POST /player/stop)
 	PlayerStop(w http.ResponseWriter, r *http.Request)
@@ -872,6 +931,47 @@ func (siw *ServerInterfaceWrapper) PlayerPrev(w http.ResponseWriter, r *http.Req
 	handler.ServeHTTP(w, r)
 }
 
+// PlayerQueue operation middleware
+func (siw *ServerInterfaceWrapper) PlayerQueue(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PlayerQueueParams
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameter("form", true, false, "limit", r.URL.Query(), &params.Limit)
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PlayerQueue(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PlayerQueueRemove operation middleware
+func (siw *ServerInterfaceWrapper) PlayerQueueRemove(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PlayerQueueRemove(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // PlayerRepeatContext operation middleware
 func (siw *ServerInterfaceWrapper) PlayerRepeatContext(w http.ResponseWriter, r *http.Request) {
 
@@ -933,6 +1033,20 @@ func (siw *ServerInterfaceWrapper) PlayerShuffleContext(w http.ResponseWriter, r
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.PlayerShuffleContext(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PlayerSkipTo operation middleware
+func (siw *ServerInterfaceWrapper) PlayerSkipTo(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PlayerSkipTo(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1163,11 +1277,14 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc("POST "+options.BaseURL+"/player/play", wrapper.PlayerPlay)
 	m.HandleFunc("POST "+options.BaseURL+"/player/playpause", wrapper.PlayerPlayPause)
 	m.HandleFunc("POST "+options.BaseURL+"/player/prev", wrapper.PlayerPrev)
+	m.HandleFunc("GET "+options.BaseURL+"/player/queue", wrapper.PlayerQueue)
+	m.HandleFunc("POST "+options.BaseURL+"/player/queue/remove", wrapper.PlayerQueueRemove)
 	m.HandleFunc("POST "+options.BaseURL+"/player/repeat_context", wrapper.PlayerRepeatContext)
 	m.HandleFunc("POST "+options.BaseURL+"/player/repeat_track", wrapper.PlayerRepeatTrack)
 	m.HandleFunc("POST "+options.BaseURL+"/player/resume", wrapper.PlayerResume)
 	m.HandleFunc("POST "+options.BaseURL+"/player/seek", wrapper.PlayerSeek)
 	m.HandleFunc("POST "+options.BaseURL+"/player/shuffle_context", wrapper.PlayerShuffleContext)
+	m.HandleFunc("POST "+options.BaseURL+"/player/skip_to", wrapper.PlayerSkipTo)
 	m.HandleFunc("POST "+options.BaseURL+"/player/stop", wrapper.PlayerStop)
 	m.HandleFunc("GET "+options.BaseURL+"/player/volume", wrapper.PlayerGetVolume)
 	m.HandleFunc("POST "+options.BaseURL+"/player/volume", wrapper.PlayerSetVolume)

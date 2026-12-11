@@ -577,6 +577,54 @@ components:
         uri:
           description: The URI for the track that should be added
           type: string
+    queueTrack:
+      x-go-name: ApiQueueTrack
+      description: A track that plays after the current one
+      type: object
+      required: [ uri, name, artists, provider ]
+      properties:
+        uri:
+          description: Track URI
+          type: string
+        name:
+          description: Track name, empty when its metadata could not be fetched
+          type: string
+        artists:
+          description: Artist names (the show name for an episode), empty when unknown
+          type: array
+          items:
+            type: string
+        provider:
+          description: >-
+            queue for a track the user queued, context for one coming up from
+            the playing context
+          type: string
+          enum: [ queue, context ]
+    queue:
+      x-go-name: ApiQueue
+      description: What plays after the current track, in play order
+      type: object
+      required: [ tracks ]
+      properties:
+        tracks:
+          type: array
+          items:
+            $ref: '#/components/schemas/queueTrack'
+    queueItem:
+      x-go-name: ApiQueueItem
+      description: >-
+        Names an entry of the /player/queue listing: its index there and, as a
+        guard against the listing having changed since, its uri
+      type: object
+      required: [ index, uri ]
+      properties:
+        index:
+          description: Position of the entry in the /player/queue listing
+          type: integer
+          minimum: 0
+        uri:
+          description: URI of the entry at that position
+          type: string
     setDeviceName:
       x-go-name: ApiSetDeviceName
       description: A set device name payload
@@ -601,6 +649,7 @@ components:
 paths:
   /browse/{operation}:
     get:
+      operationId: browse
       summary: Browse Spotify using the paired daemon session
       description: See BROWSING.md for item shapes and backing private operations.
       parameters:
@@ -1131,3 +1180,76 @@ paths:
           description: Successful response
         400:
           description: The uri is missing or empty
+  /player/queue:
+    get:
+      operationId: playerQueue
+      description: >-
+        List what plays after the current track, in play order: every track
+        the user queued, then up to limit tracks of the playing context. The
+        listing is the daemon's connect-state window, so it holds at most 32
+        entries in all. Names come from the metadata cache; a track whose
+        metadata cannot be fetched is listed with an empty name.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of context tracks to list
+          schema:
+            type: integer
+            minimum: 0
+            default: 20
+          x-go-type-skip-optional-pointer: true
+      responses:
+        200:
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/queue'
+        204:
+          description: No active session
+        400:
+          description: The limit is negative
+  /player/queue/remove:
+    post:
+      operationId: playerQueueRemove
+      description: Remove a queued track, named by its entry in the /player/queue listing
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/queueItem'
+      responses:
+        200:
+          description: Successful response
+        204:
+          description: No active session
+        400:
+          description: >-
+            The index is out of range or names a context track, the uri is
+            empty, or nothing is playing
+        409:
+          description: The entry at index is no longer the given uri
+  /player/skip_to:
+    post:
+      operationId: playerSkipTo
+      description: >-
+        Jump to an entry of the /player/queue listing. Queued tracks before it
+        are dropped and context tracks before it skipped; repeat and shuffle
+        are left as they are.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/queueItem'
+      responses:
+        200:
+          description: Successful response
+        204:
+          description: No active session
+        400:
+          description: The index is out of range, the uri is empty, or nothing is playing
+        409:
+          description: The entry at index is no longer the given uri, or a newer command superseded this one

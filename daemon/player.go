@@ -894,6 +894,16 @@ func (p *AppPlayer) handleApiRequest(req ApiRequest) (any, error) {
 	case ApiRequestTypeAddToQueue:
 		p.addToQueue(&connectpb.ContextTrack{Uri: req.Data.(string)})
 		return nil, nil
+	case ApiRequestTypeQueue:
+		return p.apiQueue(req, req.Data.(int))
+	case ApiRequestTypeQueueRemove:
+		data := req.Data.(ApiQueueItem)
+		p.removeFromQueue(data.Index, data.Uri, apiReply(req))
+		return nil, errReplyDeferred
+	case ApiRequestTypeSkipTo:
+		data := req.Data.(ApiQueueItem)
+		p.skipToUpcoming(data.Index, data.Uri, apiReply(req))
+		return nil, errReplyDeferred
 	case ApiRequestTypeToken:
 		// Nothing here touches player state, so it is answered from its own
 		// goroutine rather than holding up the loop for a token renewal.

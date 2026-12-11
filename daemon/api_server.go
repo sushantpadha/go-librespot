@@ -20,6 +20,7 @@ import (
 	"github.com/devgianlu/go-librespot/player"
 	metadatapb "github.com/devgianlu/go-librespot/proto/spotify/metadata"
 	"github.com/devgianlu/go-librespot/spclient"
+	"github.com/devgianlu/go-librespot/tracks"
 	"github.com/rs/cors"
 )
 
@@ -140,6 +141,9 @@ const (
 	ApiRequestTypePlaylistAddTracks   ApiRequestType = "playlist_add_tracks"
 	ApiRequestTypePlaylistRemoveTrack ApiRequestType = "playlist_remove_track"
 	ApiRequestTypePlaylistContains    ApiRequestType = "playlist_contains"
+	ApiRequestTypeQueue               ApiRequestType = "queue"
+	ApiRequestTypeQueueRemove         ApiRequestType = "queue_remove"
+	ApiRequestTypeSkipTo              ApiRequestType = "skip_to"
 )
 
 // ApiRequestDataContextTracks carries the uri query parameter of the context
@@ -485,10 +489,11 @@ func (s *ConcreteApiServer) handleRequest(req ApiRequest, w http.ResponseWriter)
 		case errors.Is(resp.err, ErrTooManyRequests):
 			w.WriteHeader(http.StatusTooManyRequests)
 			return
-		case errors.Is(resp.err, ErrSuperseded), errors.Is(resp.err, ErrLoaderBusy), errors.Is(resp.err, spclient.ErrPlaylistConflict):
+		case errors.Is(resp.err, ErrSuperseded), errors.Is(resp.err, ErrLoaderBusy), errors.Is(resp.err, spclient.ErrPlaylistConflict),
+			errors.Is(resp.err, tracks.ErrUpcomingChanged):
 			w.WriteHeader(http.StatusConflict)
 			return
-		case errors.Is(resp.err, ErrBadRequest):
+		case errors.Is(resp.err, ErrBadRequest), errors.Is(resp.err, tracks.ErrNoUpcoming):
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		default:
@@ -791,6 +796,42 @@ func (s *ConcreteApiServer) PlayerAddToQueue(w http.ResponseWriter, r *http.Requ
 	}
 
 	s.handleRequest(ApiRequest{Type: ApiRequestTypeAddToQueue, Data: data.Uri}, w)
+}
+
+// queueDefaultLimit is how many context tracks /player/queue lists when the
+// caller does not say.
+const queueDefaultLimit = 20
+
+func (s *ConcreteApiServer) PlayerQueue(w http.ResponseWriter, r *http.Request, params PlayerQueueParams) {
+	// The generated params cannot tell an absent limit from limit=0.
+	if !r.URL.Query().Has("limit") {
+		params.Limit = queueDefaultLimit
+	}
+
+	if params.Limit < 0 {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+
+	s.handleRequest(ApiRequest{Type: ApiRequestTypeQueue, Data: params.Limit}, w)
+}
+
+func (s *ConcreteApiServer) PlayerQueueRemove(w http.ResponseWriter, r *http.Request) {
+	s.handleQueueItem(ApiRequestTypeQueueRemove, w, r)
+}
+
+func (s *ConcreteApiServer) PlayerSkipTo(w http.ResponseWriter, r *http.Request) {
+	s.handleQueueItem(ApiRequestTypeSkipTo, w, r)
+}
+
+func (s *ConcreteApiServer) handleQueueItem(typ ApiRequestType, w http.ResponseWriter, r *http.Request) {
+	var data ApiQueueItem
+	if err := jsonDecode(r, &data); err != nil || data.Index < 0 || data.Uri == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+
+	s.handleRequest(ApiRequest{Type: typ, Data: data}, w)
 }
 
 func (s *ConcreteApiServer) SetDeviceName(w http.ResponseWriter, r *http.Request) {
