@@ -573,6 +573,13 @@ func TestApiAddToQueue(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, resp.StatusCode)
 		ts.requireNoRequest()
 	})
+
+	t.Run("refuses without a context", func(t *testing.T) {
+		ts := newTestServer(t, func(ApiRequest) (any, error) { return nil, ErrNoContext })
+
+		resp := ts.do(http.MethodPost, "/player/add_to_queue", map[string]any{"uri": "spotify:track:xxx"})
+		require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	})
 }
 
 func TestApiQueue(t *testing.T) {
@@ -646,12 +653,15 @@ func TestApiQueueItemCommands(t *testing.T) {
 	for err, want := range map[error]int{
 		tracks.ErrNoUpcoming:      http.StatusBadRequest,
 		tracks.ErrUpcomingChanged: http.StatusConflict,
+		ErrNoContext:              http.StatusBadRequest,
 	} {
 		t.Run(err.Error(), func(t *testing.T) {
 			ts := newTestServer(t, func(ApiRequest) (any, error) { return nil, err })
 
-			resp := ts.do(http.MethodPost, "/player/skip_to", map[string]any{"index": 0, "uri": "spotify:track:xxx"})
-			require.Equal(t, want, resp.StatusCode)
+			for _, path := range []string{"/player/skip_to", "/player/queue/remove"} {
+				resp := ts.do(http.MethodPost, path, map[string]any{"index": 0, "uri": "spotify:track:xxx"})
+				require.Equal(t, want, resp.StatusCode, path)
+			}
 		})
 	}
 }

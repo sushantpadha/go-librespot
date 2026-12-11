@@ -493,7 +493,7 @@ func (s *ConcreteApiServer) handleRequest(req ApiRequest, w http.ResponseWriter)
 			errors.Is(resp.err, tracks.ErrUpcomingChanged):
 			w.WriteHeader(http.StatusConflict)
 			return
-		case errors.Is(resp.err, ErrBadRequest), errors.Is(resp.err, tracks.ErrNoUpcoming):
+		case errors.Is(resp.err, ErrBadRequest), errors.Is(resp.err, tracks.ErrNoUpcoming), errors.Is(resp.err, ErrNoContext):
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		default:

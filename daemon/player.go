@@ -603,8 +603,7 @@ func (p *AppPlayer) handlePlayerCommand(req dealer.RequestPayload) error {
 		p.setQueue(req.Command.PrevTracks, req.Command.NextTracks)
 		return nil
 	case "add_to_queue":
-		p.addToQueue(req.Command.Track)
-		return nil
+		return p.addToQueue(req.Command.Track)
 	case "set_sleep_timer":
 		// Only one timer (of either mode) is active at a time: stop/drain
 		// the duration timer and clear the end-of-track flag before
@@ -892,8 +891,7 @@ func (p *AppPlayer) handleApiRequest(req ApiRequest) (any, error) {
 		p.setOptions(nil, nil, &val)
 		return nil, nil
 	case ApiRequestTypeAddToQueue:
-		p.addToQueue(&connectpb.ContextTrack{Uri: req.Data.(string)})
-		return nil, nil
+		return nil, p.addToQueue(&connectpb.ContextTrack{Uri: req.Data.(string)})
 	case ApiRequestTypeQueue:
 		return p.apiQueue(req, req.Data.(int))
 	case ApiRequestTypeQueueRemove:

@@ -128,7 +128,7 @@ func queuePlayer(t *testing.T) *AppPlayer {
 	p.state.tracks = list
 
 	for _, uri := range []string{queuedA, queuedB} {
-		p.addToQueue(&connectpb.ContextTrack{Uri: uri})
+		require.NoError(t, p.addToQueue(&connectpb.ContextTrack{Uri: uri}))
 		runQueuedJob(t, p)
 	}
 	require.Equal(t, []string{queuedA, queuedB, ctxTrack1, ctxTrack2}, trackUris(p.state.player.NextTracks))
@@ -325,4 +325,12 @@ func TestSkipToFailingAfterDroppingALoadLoadsAgain(t *testing.T) {
 	require.ErrorIs(t, err, tracks.ErrUpcomingChanged)
 
 	requireLoading(t, p, ctxTrack0)
+}
+
+func TestAddToQueueWithoutContext(t *testing.T) {
+	p := newTestAppPlayer(t)
+
+	_, err := apiCall(t, p, ApiRequestTypeAddToQueue, queuedA, nil)
+	require.ErrorIs(t, err, ErrNoContext)
+	require.Empty(t, p.loader.queue)
 }

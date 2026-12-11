@@ -1055,7 +1055,8 @@ paths:
         bluealsa) live without reconnecting. If playback is active it switches
         devices immediately (with a brief audio gap); if nothing is playing the
         device is recorded and takes effect on the next output open. An empty
-        device selects the configured default output device.
+        device selects the configured default output device. A device given
+        while nothing is playing is not checked until the next output open.
       requestBody:
         content:
           application/json:
@@ -1064,6 +1065,10 @@ paths:
       responses:
         200:
           description: Successful response
+        500:
+          description: >-
+            The device failed to open. The previous device is kept, and
+            reopened if playback was active.
   /player/next:
     post:
       operationId: playerNext
@@ -1179,7 +1184,7 @@ paths:
         200:
           description: Successful response
         400:
-          description: The uri is missing or empty
+          description: The uri is missing or empty, or no context is loaded
   /player/queue:
     get:
       operationId: playerQueue

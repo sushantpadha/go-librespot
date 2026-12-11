@@ -1147,10 +1147,9 @@ func (p *AppPlayer) setOptions(repeatingContext *bool, repeatingTrack *bool, shu
 	}
 }
 
-func (p *AppPlayer) addToQueue(track *connectpb.ContextTrack) {
+func (p *AppPlayer) addToQueue(track *connectpb.ContextTrack) error {
 	if p.state.tracks == nil {
-		p.app.log.Warnf("cannot add to queue without a context")
-		return
+		return fmt.Errorf("cannot add %s to queue: %w", track.GetUri(), ErrNoContext)
 	}
 
 	if track.Uid == "" {
@@ -1178,6 +1177,8 @@ func (p *AppPlayer) addToQueue(track *connectpb.ContextTrack) {
 			p.schedulePrefetchNext()
 			p.updateState()
 		})
+
+	return nil
 }
 
 func (p *AppPlayer) setQueue(prev []*connectpb.ContextTrack, next []*connectpb.ContextTrack) {
