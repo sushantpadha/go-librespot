@@ -130,6 +130,11 @@ type AppPlayer struct {
 	// how every metadata path knows to do nothing.
 	meta *metaFetcher
 
+	// queueMeta names the tracks of a /player/queue listing: meta when
+	// metadata.enabled is on, otherwise a fetcher with a small cache of its
+	// own, as a listing a client asked for is no use without names.
+	queueMeta *metaFetcher
+
 	// metaPrefetchTimer holds back the fetch of the state window's metadata
 	// until a burst of skips has settled, so the burst costs one request.
 	metaPrefetchTimer *time.Timer

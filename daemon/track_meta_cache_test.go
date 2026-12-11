@@ -120,6 +120,7 @@ func newMetaTestPlayer(t *testing.T, fetch fetchFunc, resolve func(context.Conte
 		state:             &State{},
 	}
 	p.metaPrefetchTimer.Stop()
+	p.queueMeta = p.meta
 	p.state.reset()
 
 	return p

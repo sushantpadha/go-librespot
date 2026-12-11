@@ -13,6 +13,10 @@ import (
 // for tracks the cache does not name yet.
 const queueMetaTimeout = 5 * time.Second
 
+// queueMetaCacheSize sizes the cache queueMeta keeps when metadata.enabled is
+// off: twice a listing, which is at most tracks.MaxTracksInContext long.
+const queueMetaCacheSize = 2 * tracks.MaxTracksInContext
+
 // apiQueue lists what plays after the current track: every queued track, then
 // up to limit context tracks, as the published state window has them. Tracks
 // whose metadata is not cached are fetched first; whatever still fails is
@@ -37,7 +41,11 @@ func (p *AppPlayer) apiQueue(req ApiRequest, limit int) (any, error) {
 		uris = append(uris, t.Uri)
 	}
 
-	cache := p.app.metaCache
+	meta := p.queueMeta
+	var cache *trackMetaCache // nil-safe: a player that never logged in names nothing
+	if meta != nil {
+		cache = meta.cache
+	}
 	named := func() *ApiQueue {
 		for i := range items {
 			if media := cache.get(items[i].Uri); media != nil {
@@ -48,11 +56,11 @@ func (p *AppPlayer) apiQueue(req ApiRequest, limit int) (any, error) {
 	}
 
 	missing := cache.missing(uris)
-	if p.meta == nil || len(missing) == 0 {
+	if meta == nil || len(missing) == 0 {
 		return named(), nil
 	}
 
-	reply, meta, log := apiReply(req), p.meta, p.app.log
+	reply, log := apiReply(req), p.app.log
 	p.goDetached(queueMetaTimeout, func(ctx context.Context) {
 		if _, err := meta.fetchBatch(ctx, missing); err != nil {
 			log.WithError(err).Warnf("failed fetching metadata for %d queue tracks", len(missing))

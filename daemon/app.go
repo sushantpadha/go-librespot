@@ -317,6 +317,9 @@ func (app *App) newAppPlayer(ctx context.Context, creds any) (_ *AppPlayer, err 
 	appPlayer.statePush = newStatePushLane(app.log, appPlayer.sess.Spclient(), app.deviceId)
 	if app.metaCache != nil {
 		appPlayer.meta = newMetaFetcher(app.log, app.metaCache, appPlayer.sess.Spclient())
+		appPlayer.queueMeta = appPlayer.meta
+	} else {
+		appPlayer.queueMeta = newMetaFetcher(app.log, newTrackMetaCache(queueMetaCacheSize), appPlayer.sess.Spclient())
 	}
 
 	if appPlayer.player, err = player.NewPlayer(&player.Options{

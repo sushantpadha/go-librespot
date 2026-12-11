@@ -93,6 +93,26 @@ func TestQueueListsUnnamedTracksWhenMetadataFails(t *testing.T) {
 	require.Equal(t, "cached", q.Tracks[1].Name)
 }
 
+// metadata.enabled is off by default, and lazyspotify leaves it off: the
+// listing must still name its tracks, from a cache of its own.
+func TestQueueNamesTracksWithMetadataDisabled(t *testing.T) {
+	p := newTestAppPlayer(t)
+	p.ctx = t.Context()
+	require.Nil(t, p.app.metaCache)
+	require.Nil(t, p.meta)
+	p.queueMeta = &metaFetcher{log: p.app.log, cache: newTrackMetaCache(queueMetaCacheSize), fetch: echoMetadata}
+	p.state.player.NextTracks = []*connectpb.ProvidedTrack{queued(trackUri(0x01)), fromContext(trackUri(0x02))}
+
+	out, err := apiCall(t, p, ApiRequestTypeQueue, 20, nil)
+	require.NoError(t, err)
+
+	require.Len(t, out.(*ApiQueue).Tracks, 2)
+	for _, track := range out.(*ApiQueue).Tracks {
+		require.Equal(t, track.Uri, track.Name)
+		require.Equal(t, []string{"Artist"}, track.Artists)
+	}
+}
+
 func TestQueueIsEmptyWithoutContext(t *testing.T) {
 	p := newTestAppPlayer(t)
 
@@ -115,6 +135,16 @@ var (
 func queuePlayer(t *testing.T) *AppPlayer {
 	t.Helper()
 
+	p := queuePlayerWith(t, queuedA, queuedB)
+	require.Equal(t, []string{queuedA, queuedB, ctxTrack1, ctxTrack2}, trackUris(p.state.player.NextTracks))
+	return p
+}
+
+// queuePlayerWith plays the first of three context tracks with uris added
+// through /player/add_to_queue.
+func queuePlayerWith(t *testing.T, uris ...string) *AppPlayer {
+	t.Helper()
+
 	p := newTestAppPlayer(t)
 	p.app.cfg = &Config{}
 	list, err := tracks.NewTrackListFromContext(t.Context(), &librespot.NullLogger{}, nil, &connectpb.Context{
@@ -127,13 +157,54 @@ func queuePlayer(t *testing.T) *AppPlayer {
 	require.True(t, list.GoStart(t.Context()))
 	p.state.tracks = list
 
-	for _, uri := range []string{queuedA, queuedB} {
-		require.NoError(t, p.addToQueue(&connectpb.ContextTrack{Uri: uri}))
+	for _, uri := range uris {
+		_, err := apiCall(t, p, ApiRequestTypeAddToQueue, uri, nil)
+		require.NoError(t, err)
 		runQueuedJob(t, p)
 	}
-	require.Equal(t, []string{queuedA, queuedB, ctxTrack1, ctxTrack2}, trackUris(p.state.player.NextTracks))
 
 	return p
+}
+
+// The live report behind this: a playlist playing, a track further down it and
+// another one queued. The first queued one played next, and since it is also
+// in the playlist that looked like the context advancing and the queue being
+// ignored; the listing then showed one queued entry and the context from the
+// old position. That is all correct: the queued copy plays, and the context
+// carries on from where it was once the queue runs out.
+func TestQueuedContextTrackPlaysFromTheQueue(t *testing.T) {
+	p := queuePlayerWith(t, ctxTrack2, queuedB)
+	require.Equal(t, []string{ctxTrack2, queuedB, ctxTrack1, ctxTrack2}, trackUris(p.state.player.NextTracks))
+
+	// The prefetch picks the first queued track.
+	p.prefetchNext()
+	runQueuedJob(t, p)
+	require.Len(t, p.loader.queue, 1)
+	require.Equal(t, "prefetch "+ctxTrack2, p.loader.queue[0].name)
+	p.loader.queue = nil
+
+	// The track ends, and the queued copy is what plays.
+	p.advanceNext(false, false, 0, func(bool, error) {})
+	runQueuedJob(t, p)
+	requireLoading(t, p, ctxTrack2)
+	require.Equal(t, &connectpb.ContextIndex{}, p.state.player.Index, "playing from the queue, not the context")
+
+	out, err := apiCall(t, p, ApiRequestTypeQueue, 20, nil)
+	require.NoError(t, err)
+	uris, providers := queueUris(out.(*ApiQueue))
+	require.Equal(t, []string{queuedB, ctxTrack1, ctxTrack2}, uris)
+	require.Equal(t, []QueueTrackProvider{QueueTrackProviderQueue, QueueTrackProviderContext, QueueTrackProviderContext}, providers)
+
+	// Then the other queued track, then the context from where it was.
+	p.loader.queue = nil
+	p.advanceNext(false, false, 0, func(bool, error) {})
+	runQueuedJob(t, p)
+	requireLoading(t, p, queuedB)
+
+	p.loader.queue = nil
+	p.advanceNext(false, false, 0, func(bool, error) {})
+	runQueuedJob(t, p)
+	requireLoading(t, p, ctxTrack1)
 }
 
 func TestQueueRemove(t *testing.T) {
