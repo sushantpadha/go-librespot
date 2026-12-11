@@ -257,3 +257,85 @@ func playlistContains(ctx context.Context, spc *spclient.Spclient, playlistUri s
 	}
 	return states, nil
 }
+
+// retryOnConflict runs a change once more if the list moved on since the
+// revision it was based on. attempt reads the revision itself.
+func retryOnConflict(attempt func() error) error {
+	err := attempt()
+	if errors.Is(err, spclient.ErrPlaylistConflict) {
+		err = attempt()
+	}
+	return err
+}
+
+// renamePlaylist sets a playlist's name, retried once on a revision conflict.
+func renamePlaylist(ctx context.Context, spc *spclient.Spclient, username, playlistUri, name string) error {
+	id, err := librespot.SpotifyIdFromUri(playlistUri)
+	if err != nil {
+		return err
+	}
+
+	return retryOnConflict(func() error {
+		revision, err := spc.PlaylistRevision(ctx, *id)
+		if err != nil {
+			return err
+		}
+		return spc.PlaylistRename(ctx, *id, username, revision, name)
+	})
+}
+
+// movePlaylistTrack moves the entry at from, which must still be uri, to
+// position to, retried once on a revision conflict.
+func movePlaylistTrack(ctx context.Context, spc *spclient.Spclient, username, playlistUri, uri string, from, to int) error {
+	id, err := librespot.SpotifyIdFromUri(playlistUri)
+	if err != nil {
+		return err
+	}
+
+	return retryOnConflict(func() error {
+		revision, uris, err := spc.PlaylistContents(ctx, *id)
+		if err != nil {
+			return err
+		}
+		if from >= len(uris) || uris[from] != uri || to >= len(uris) {
+			return errPlaylistItemMoved
+		}
+		if from == to {
+			return nil
+		}
+		return spc.PlaylistMove(ctx, *id, username, revision, from, to)
+	})
+}
+
+// createPlaylist makes an empty private playlist and puts it at the top of the
+// user's rootlist, the rootlist change retried once on a revision conflict.
+func createPlaylist(ctx context.Context, spc *spclient.Spclient, username, name string) (string, error) {
+	uri, err := spc.PlaylistCreate(ctx, username, name)
+	if err != nil {
+		return "", err
+	}
+
+	err = retryOnConflict(func() error {
+		revision, err := spc.RootlistRevision(ctx, username)
+		if err != nil {
+			return err
+		}
+		return spc.RootlistAdd(ctx, username, revision, uri)
+	})
+	if err != nil {
+		return "", err
+	}
+	return uri, nil
+}
+
+// removePlaylistFromLibrary takes a playlist out of the user's rootlist, the
+// change retried once on a revision conflict.
+func removePlaylistFromLibrary(ctx context.Context, spc *spclient.Spclient, username, playlistUri string) error {
+	return retryOnConflict(func() error {
+		revision, err := spc.RootlistRevision(ctx, username)
+		if err != nil {
+			return err
+		}
+		return spc.RootlistRemove(ctx, username, revision, playlistUri)
+	})
+}

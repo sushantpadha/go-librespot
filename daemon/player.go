@@ -989,6 +989,66 @@ func (p *AppPlayer) handleApiRequest(req ApiRequest) (any, error) {
 		})
 
 		return nil, errReplyDeferred
+	case ApiRequestTypePlaylistCreate:
+		data := req.Data.(ApiPlaylistCreate)
+		reply := apiReply(req)
+		spc, username := p.sess.Spclient(), p.sess.Username()
+		p.goDetached(libraryRequestTimeout, func(ctx context.Context) {
+			uri, err := createPlaylist(ctx, spc, username, strings.TrimSpace(data.Name))
+			if err != nil {
+				reply.done(nil, libraryError("failed creating playlist", err))
+				return
+			}
+
+			reply.done(&ApiPlaylistCreated{Uri: uri}, nil)
+		})
+
+		return nil, errReplyDeferred
+	case ApiRequestTypePlaylistRename:
+		data := req.Data.(ApiPlaylistRename)
+		reply := apiReply(req)
+		spc, username := p.sess.Spclient(), p.sess.Username()
+		p.goDetached(libraryRequestTimeout, func(ctx context.Context) {
+			if err := renamePlaylist(ctx, spc, username, data.PlaylistUri, strings.TrimSpace(data.Name)); err != nil {
+				reply.done(nil, libraryError("failed renaming playlist", err))
+				return
+			}
+
+			p.app.contextLists.invalidate(data.PlaylistUri)
+			reply.done(nil, nil)
+		})
+
+		return nil, errReplyDeferred
+	case ApiRequestTypePlaylistMoveTrack:
+		data := req.Data.(ApiPlaylistMoveTrack)
+		reply := apiReply(req)
+		spc, username := p.sess.Spclient(), p.sess.Username()
+		p.goDetached(libraryRequestTimeout, func(ctx context.Context) {
+			if err := movePlaylistTrack(ctx, spc, username, data.PlaylistUri, data.Uri, data.From, data.To); err != nil {
+				reply.done(nil, libraryError("failed moving in playlist", err))
+				return
+			}
+
+			p.app.contextLists.invalidate(data.PlaylistUri)
+			reply.done(nil, nil)
+		})
+
+		return nil, errReplyDeferred
+	case ApiRequestTypePlaylistRemove:
+		data := req.Data.(ApiPlaylistRemove)
+		reply := apiReply(req)
+		spc, username := p.sess.Spclient(), p.sess.Username()
+		p.goDetached(libraryRequestTimeout, func(ctx context.Context) {
+			if err := removePlaylistFromLibrary(ctx, spc, username, data.PlaylistUri); err != nil {
+				reply.done(nil, libraryError("failed removing playlist", err))
+				return
+			}
+
+			p.app.contextLists.invalidate(data.PlaylistUri)
+			reply.done(nil, nil)
+		})
+
+		return nil, errReplyDeferred
 	case ApiRequestTypePlaylistContains:
 		data := req.Data.(ApiRequestDataPlaylistContains)
 		reply := apiReply(req)

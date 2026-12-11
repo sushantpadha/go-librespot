@@ -182,6 +182,39 @@ type ApiPlaylistContainsState struct {
 	Uri string `json:"uri"`
 }
 
+// ApiPlaylistCreate A create playlist payload
+type ApiPlaylistCreate struct {
+	// Name Name of the new playlist
+	Name string `json:"name"`
+}
+
+// ApiPlaylistCreated The playlist a create made
+type ApiPlaylistCreated struct {
+	// Uri URI of the new playlist
+	Uri string `json:"uri"`
+}
+
+// ApiPlaylistMoveTrack A move within playlist payload
+type ApiPlaylistMoveTrack struct {
+	// From Position of the item, as listed by /context/tracks
+	From int `json:"from"`
+
+	// PlaylistUri URI of the playlist to move in
+	PlaylistUri string `json:"playlist_uri"`
+
+	// To Position the item ends up at
+	To int `json:"to"`
+
+	// Uri URI of the track or episode to move; it must be the item at from
+	Uri string `json:"uri"`
+}
+
+// ApiPlaylistRemove A remove playlist from library payload
+type ApiPlaylistRemove struct {
+	// PlaylistUri URI of the playlist to remove
+	PlaylistUri string `json:"playlist_uri"`
+}
+
 // ApiPlaylistRemoveTrack A remove from playlist payload
 type ApiPlaylistRemoveTrack struct {
 	// PlaylistUri URI of the playlist to remove from
@@ -192,6 +225,15 @@ type ApiPlaylistRemoveTrack struct {
 
 	// Uri URI of the track or episode to remove
 	Uri string `json:"uri"`
+}
+
+// ApiPlaylistRename A rename playlist payload
+type ApiPlaylistRename struct {
+	// Name The new name
+	Name string `json:"name"`
+
+	// PlaylistUri URI of the playlist to rename
+	PlaylistUri string `json:"playlist_uri"`
 }
 
 // ApiQueue What plays after the current track, in play order
@@ -452,8 +494,20 @@ type SetLikedJSONRequestBody = ApiSetLiked
 // PlaylistAddTracksJSONRequestBody defines body for PlaylistAddTracks for application/json ContentType.
 type PlaylistAddTracksJSONRequestBody = ApiPlaylistAddTracks
 
+// PlaylistCreateJSONRequestBody defines body for PlaylistCreate for application/json ContentType.
+type PlaylistCreateJSONRequestBody = ApiPlaylistCreate
+
+// PlaylistMoveTrackJSONRequestBody defines body for PlaylistMoveTrack for application/json ContentType.
+type PlaylistMoveTrackJSONRequestBody = ApiPlaylistMoveTrack
+
+// PlaylistRemoveJSONRequestBody defines body for PlaylistRemove for application/json ContentType.
+type PlaylistRemoveJSONRequestBody = ApiPlaylistRemove
+
 // PlaylistRemoveTrackJSONRequestBody defines body for PlaylistRemoveTrack for application/json ContentType.
 type PlaylistRemoveTrackJSONRequestBody = ApiPlaylistRemoveTrack
+
+// PlaylistRenameJSONRequestBody defines body for PlaylistRename for application/json ContentType.
+type PlaylistRenameJSONRequestBody = ApiPlaylistRename
 
 // PlayerAddToQueueJSONRequestBody defines body for PlayerAddToQueue for application/json ContentType.
 type PlayerAddToQueueJSONRequestBody = ApiAddToQueue
@@ -521,8 +575,20 @@ type ServerInterface interface {
 	// (GET /library/playlists/contains)
 	PlaylistContains(w http.ResponseWriter, r *http.Request, params PlaylistContainsParams)
 
+	// (POST /library/playlists/create)
+	PlaylistCreate(w http.ResponseWriter, r *http.Request)
+
+	// (POST /library/playlists/move_track)
+	PlaylistMoveTrack(w http.ResponseWriter, r *http.Request)
+
+	// (POST /library/playlists/remove)
+	PlaylistRemove(w http.ResponseWriter, r *http.Request)
+
 	// (POST /library/playlists/remove_track)
 	PlaylistRemoveTrack(w http.ResponseWriter, r *http.Request)
+
+	// (POST /library/playlists/rename)
+	PlaylistRename(w http.ResponseWriter, r *http.Request)
 
 	// (POST /player/add_to_queue)
 	PlayerAddToQueue(w http.ResponseWriter, r *http.Request)
@@ -819,11 +885,67 @@ func (siw *ServerInterfaceWrapper) PlaylistContains(w http.ResponseWriter, r *ht
 	handler.ServeHTTP(w, r)
 }
 
+// PlaylistCreate operation middleware
+func (siw *ServerInterfaceWrapper) PlaylistCreate(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PlaylistCreate(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PlaylistMoveTrack operation middleware
+func (siw *ServerInterfaceWrapper) PlaylistMoveTrack(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PlaylistMoveTrack(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PlaylistRemove operation middleware
+func (siw *ServerInterfaceWrapper) PlaylistRemove(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PlaylistRemove(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // PlaylistRemoveTrack operation middleware
 func (siw *ServerInterfaceWrapper) PlaylistRemoveTrack(w http.ResponseWriter, r *http.Request) {
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.PlaylistRemoveTrack(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PlaylistRename operation middleware
+func (siw *ServerInterfaceWrapper) PlaylistRename(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PlaylistRename(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1269,7 +1391,11 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc("GET "+options.BaseURL+"/library/playlists", wrapper.GetLibraryPlaylists)
 	m.HandleFunc("POST "+options.BaseURL+"/library/playlists/add_tracks", wrapper.PlaylistAddTracks)
 	m.HandleFunc("GET "+options.BaseURL+"/library/playlists/contains", wrapper.PlaylistContains)
+	m.HandleFunc("POST "+options.BaseURL+"/library/playlists/create", wrapper.PlaylistCreate)
+	m.HandleFunc("POST "+options.BaseURL+"/library/playlists/move_track", wrapper.PlaylistMoveTrack)
+	m.HandleFunc("POST "+options.BaseURL+"/library/playlists/remove", wrapper.PlaylistRemove)
 	m.HandleFunc("POST "+options.BaseURL+"/library/playlists/remove_track", wrapper.PlaylistRemoveTrack)
+	m.HandleFunc("POST "+options.BaseURL+"/library/playlists/rename", wrapper.PlaylistRename)
 	m.HandleFunc("POST "+options.BaseURL+"/player/add_to_queue", wrapper.PlayerAddToQueue)
 	m.HandleFunc("POST "+options.BaseURL+"/player/next", wrapper.PlayerNext)
 	m.HandleFunc("POST "+options.BaseURL+"/player/output", wrapper.PlayerOutput)
