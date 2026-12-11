@@ -29,6 +29,10 @@ type State struct {
 	tracks  *tracks.List
 	queueID uint64
 
+	// queued is the queued tracks still to play, up to tracks.MaxQueueListing,
+	// published alongside NextTracks for the /player/queue listing.
+	queued []*connectpb.ProvidedTrack
+
 	lastCommand *dealer.RequestPayload
 
 	// activationTimestamp gates cluster updates: one naming another device is
@@ -288,6 +292,7 @@ func (p *AppPlayer) publishSnapshot(snap *tracks.Snapshot) {
 func (p *AppPlayer) publishUpcoming(snap *tracks.Snapshot) {
 	p.state.player.PrevTracks = snap.Prev
 	p.state.player.NextTracks = snap.Next
+	p.state.queued = snap.Queued
 
 	// Every path that moves the window — load, transfer, skip, queue edit,
 	// shuffle — lands here, so this is where its metadata is asked for.

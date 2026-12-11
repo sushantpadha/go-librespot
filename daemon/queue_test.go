@@ -405,3 +405,24 @@ func TestAddToQueueWithoutContext(t *testing.T) {
 	require.ErrorIs(t, err, ErrNoContext)
 	require.Empty(t, p.loader.queue)
 }
+
+// The connect-state window holds 32 upcoming tracks; the listing goes past it
+// to every queued track, and entries past the window can be removed.
+func TestQueueListsPastTheStateWindow(t *testing.T) {
+	var uris []string
+	for i := range 100 {
+		uris = append(uris, trackUri(byte(0x10+i)))
+	}
+	p := queuePlayerWith(t, uris...)
+	require.Len(t, p.state.player.NextTracks, tracks.MaxTracksInContext)
+
+	out, err := apiCall(t, p, ApiRequestTypeQueue, 20, nil)
+	require.NoError(t, err)
+	listed, _ := queueUris(out.(*ApiQueue))
+	require.Equal(t, uris, listed, "the whole queue, and no context tracks behind it")
+
+	_, err = apiCall(t, p, ApiRequestTypeQueueRemove, ApiQueueItem{Index: 50, Uri: uris[50]}, func() { runQueuedJob(t, p) })
+	require.NoError(t, err)
+	require.Len(t, p.upcoming(), 99)
+	require.NotContains(t, trackUris(p.upcoming()), uris[50])
+}

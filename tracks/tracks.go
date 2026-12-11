@@ -206,6 +206,10 @@ type Snapshot struct {
 	Prev     []*connectpb.ProvidedTrack
 	Next     []*connectpb.ProvidedTrack
 	Index    *connectpb.ContextIndex
+
+	// Queued is every queued track still to play, up to MaxQueueListing: the
+	// /player/queue listing, which reaches past the Next window.
+	Queued []*connectpb.ProvidedTrack
 }
 
 // cloneProvided copies a track away from the list that produced it.
@@ -237,10 +241,24 @@ func (tl *List) Snapshot(ctx context.Context, nextHint []*connectpb.ContextTrack
 		Prev:     cloneProvidedAll(tl.PrevTracks()),
 		Next:     cloneProvidedAll(tl.NextTracks(ctx, nextHint)),
 		Index:    tl.Index(),
+		Queued:   tl.queuedTracks(),
 	}
 }
 
 const MaxTracksInContext = 32
+
+// MaxQueueListing bounds how many queued tracks a Snapshot carries.
+const MaxQueueListing = 1024
+
+func (tl *List) queuedTracks() []*connectpb.ProvidedTrack {
+	start, n := tl.upcomingQueue()
+	n = min(n, MaxQueueListing)
+	tracks := make([]*connectpb.ProvidedTrack, 0, n)
+	for _, track := range tl.queue[start : start+n] {
+		tracks = append(tracks, cloneProvided(librespot.ContextTrackToProvidedTrack(tl.ctx.Type(), track)))
+	}
+	return tracks
+}
 
 func (tl *List) PrevTracks() []*connectpb.ProvidedTrack {
 	tracks := make([]*connectpb.ProvidedTrack, 0, MaxTracksInContext)

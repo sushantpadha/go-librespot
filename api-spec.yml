@@ -1190,9 +1190,10 @@ paths:
       operationId: playerQueue
       description: >-
         List what plays after the current track, in play order: every track
-        the user queued, then up to limit tracks of the playing context. The
-        listing is the daemon's connect-state window, so it holds at most 32
-        entries in all. Names come from the metadata cache, or with
+        the user queued (at most 1024), then up to limit tracks of the playing
+        context. Context tracks come from the daemon's 32-entry connect-state
+        window, so they are listed only while fewer than 32 tracks are queued.
+        Names come from the metadata cache, or with
         metadata.enabled off from a small cache this endpoint keeps; a track
         whose metadata cannot be fetched is listed with an empty name.
       parameters:
