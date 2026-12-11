@@ -140,6 +140,10 @@ const (
 	ApiRequestTypeGetLiked            ApiRequestType = "get_liked"
 	ApiRequestTypePlaylistAddTracks   ApiRequestType = "playlist_add_tracks"
 	ApiRequestTypePlaylistRemoveTrack ApiRequestType = "playlist_remove_track"
+	ApiRequestTypePlaylistCreate      ApiRequestType = "playlist_create"
+	ApiRequestTypePlaylistRename      ApiRequestType = "playlist_rename"
+	ApiRequestTypePlaylistMoveTrack   ApiRequestType = "playlist_move_track"
+	ApiRequestTypePlaylistRemove      ApiRequestType = "playlist_remove"
 	ApiRequestTypePlaylistContains    ApiRequestType = "playlist_contains"
 	ApiRequestTypeQueue               ApiRequestType = "queue"
 	ApiRequestTypeQueueRemove         ApiRequestType = "queue_remove"
@@ -656,6 +660,57 @@ func (s *ConcreteApiServer) PlaylistRemoveTrack(w http.ResponseWriter, r *http.R
 	}
 
 	s.handleRequest(ApiRequest{Type: ApiRequestTypePlaylistRemoveTrack, Data: data}, w)
+}
+
+func (s *ConcreteApiServer) PlaylistCreate(w http.ResponseWriter, r *http.Request) {
+	var data ApiPlaylistCreate
+	if err := jsonDecode(r, &data); err != nil || strings.TrimSpace(data.Name) == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+
+	s.handleRequest(ApiRequest{Type: ApiRequestTypePlaylistCreate, Data: data}, w)
+}
+
+func (s *ConcreteApiServer) PlaylistRename(w http.ResponseWriter, r *http.Request) {
+	var data ApiPlaylistRename
+	if err := jsonDecode(r, &data); err != nil || !validPlaylistUri(data.PlaylistUri) || strings.TrimSpace(data.Name) == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+
+	s.handleRequest(ApiRequest{Type: ApiRequestTypePlaylistRename, Data: data}, w)
+}
+
+func (s *ConcreteApiServer) PlaylistMoveTrack(w http.ResponseWriter, r *http.Request) {
+	// from and to are required: decoded into plain ints, a missing one would
+	// read as position 0 and move an item to the top.
+	var body struct {
+		PlaylistUri string `json:"playlist_uri"`
+		Uri         string `json:"uri"`
+		From        *int   `json:"from"`
+		To          *int   `json:"to"`
+	}
+	if err := jsonDecode(r, &body); err != nil || body.From == nil || body.To == nil || *body.From < 0 || *body.To < 0 ||
+		!validPlaylistUri(body.PlaylistUri) ||
+		!validItemUris([]string{body.Uri}, librespot.SpotifyIdTypeTrack, librespot.SpotifyIdTypeEpisode) {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+
+	s.handleRequest(ApiRequest{Type: ApiRequestTypePlaylistMoveTrack, Data: ApiPlaylistMoveTrack{
+		PlaylistUri: body.PlaylistUri, Uri: body.Uri, From: *body.From, To: *body.To,
+	}}, w)
+}
+
+func (s *ConcreteApiServer) PlaylistRemove(w http.ResponseWriter, r *http.Request) {
+	var data ApiPlaylistRemove
+	if err := jsonDecode(r, &data); err != nil || !validPlaylistUri(data.PlaylistUri) {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+
+	s.handleRequest(ApiRequest{Type: ApiRequestTypePlaylistRemove, Data: data}, w)
 }
 
 // ApiRequestDataPlaylistContains carries the query of a contains request.

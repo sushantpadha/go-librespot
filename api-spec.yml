@@ -366,6 +366,63 @@ components:
         liked:
           description: True to add the tracks to Liked Songs, false to remove them
           type: boolean
+    playlistCreate:
+      x-go-name: ApiPlaylistCreate
+      description: A create playlist payload
+      type: object
+      required: [ name ]
+      properties:
+        name:
+          description: Name of the new playlist
+          type: string
+    playlistCreated:
+      x-go-name: ApiPlaylistCreated
+      description: The playlist a create made
+      type: object
+      required: [ uri ]
+      properties:
+        uri:
+          description: URI of the new playlist
+          type: string
+    playlistRename:
+      x-go-name: ApiPlaylistRename
+      description: A rename playlist payload
+      type: object
+      required: [ playlist_uri, name ]
+      properties:
+        playlist_uri:
+          description: URI of the playlist to rename
+          type: string
+        name:
+          description: The new name
+          type: string
+    playlistMoveTrack:
+      x-go-name: ApiPlaylistMoveTrack
+      description: A move within playlist payload
+      type: object
+      required: [ playlist_uri, uri, from, to ]
+      properties:
+        playlist_uri:
+          description: URI of the playlist to move in
+          type: string
+        uri:
+          description: URI of the track or episode to move; it must be the item at from
+          type: string
+        from:
+          description: Position of the item, as listed by /context/tracks
+          type: integer
+        to:
+          description: Position the item ends up at
+          type: integer
+    playlistRemove:
+      x-go-name: ApiPlaylistRemove
+      description: A remove playlist from library payload
+      type: object
+      required: [ playlist_uri ]
+      properties:
+        playlist_uri:
+          description: URI of the playlist to remove
+          type: string
     playlistRemoveTrack:
       x-go-name: ApiPlaylistRemoveTrack
       description: A remove from playlist payload
@@ -959,6 +1016,112 @@ paths:
           description: >-
             The item at position is no longer uri, or the playlist kept
             changing; list the playlist again
+  /library/playlists/create:
+    post:
+      operationId: playlistCreate
+      description: >-
+        Create an empty private playlist through the internal playlist service
+        and put it at the top of the user's library (rootlist). Not retried on
+        a server error, since a lost answer could leave two playlists.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/playlistCreate'
+      responses:
+        200:
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/playlistCreated'
+        204:
+          description: No active session
+        400:
+          description: The name is empty
+        403:
+          description: Spotify refused the playlist
+        409:
+          description: The library kept changing while the playlist was added to it
+  /library/playlists/rename:
+    post:
+      operationId: playlistRename
+      description: >-
+        Rename a playlist the user may edit. The change is based on the
+        playlist's current revision and retried once if it changed in between.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/playlistRename'
+      responses:
+        200:
+          description: Successful response
+        204:
+          description: No active session
+        400:
+          description: The playlist_uri is not a playlist URI, or the name is empty
+        403:
+          description: The user may not edit the playlist
+        404:
+          description: The playlist does not exist
+        409:
+          description: The playlist kept changing while renaming
+  /library/playlists/move_track:
+    post:
+      operationId: playlistMoveTrack
+      description: >-
+        Move one item of a playlist the user may edit from one position to
+        another. Positions are those listed by /context/tracks; to is the
+        position the item ends up at. The change is based on the playlist's
+        current revision and retried once if it changed in between.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/playlistMoveTrack'
+      responses:
+        200:
+          description: Successful response
+        204:
+          description: No active session
+        400:
+          description: >-
+            The playlist_uri or uri is not valid, or a position is negative
+        403:
+          description: The user may not edit the playlist
+        404:
+          description: The playlist does not exist
+        409:
+          description: >-
+            The item at from is no longer uri, to is past the end, or the
+            playlist kept changing; list the playlist again
+  /library/playlists/remove:
+    post:
+      operationId: playlistRemove
+      description: >-
+        Remove a playlist from the user's library (rootlist). For a playlist
+        the user owns this is Spotify's delete, for any other it is an
+        unfollow. The change is based on the rootlist's current revision and
+        retried once if it changed in between.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/playlistRemove'
+      responses:
+        200:
+          description: Successful response
+        204:
+          description: No active session
+        400:
+          description: The playlist_uri is not a playlist URI
+        409:
+          description: The library kept changing while removing
   /library/playlists/contains:
     get:
       operationId: playlistContains

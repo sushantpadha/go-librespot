@@ -202,7 +202,7 @@ func (c *Spclient) getPlaylist(ctx context.Context, playlist librespot.SpotifyId
 // The removal is by index range. Rem.items_as_key would make the items the
 // key instead and remove every entry of uri, duplicates included.
 func (c *Spclient) PlaylistRemove(ctx context.Context, playlist librespot.SpotifyId, username string, revision []byte, uri string, position int) error {
-	return c.playlistChange(ctx, playlist, username, revision, &playlist4pb.Op{
+	return c.playlistChange(ctx, playlistPath(playlist), username, revision, &playlist4pb.Op{
 		Kind: playlist4pb.Op_REM.Enum(),
 		Rem: &playlist4pb.Rem{
 			FromIndex: proto.Int32(int32(position)),
@@ -220,15 +220,127 @@ func (c *Spclient) PlaylistAppend(ctx context.Context, playlist librespot.Spotif
 		items = append(items, &playlist4pb.Item{Uri: proto.String(uri)})
 	}
 
-	return c.playlistChange(ctx, playlist, username, revision, &playlist4pb.Op{
+	return c.playlistChange(ctx, playlistPath(playlist), username, revision, &playlist4pb.Op{
 		Kind: playlist4pb.Op_ADD.Enum(),
 		Add:  &playlist4pb.Add{Items: items, AddLast: proto.Bool(true)},
 	})
 }
 
-// playlistChange sends one operation as a change to a playlist based on
-// revision.
-func (c *Spclient) playlistChange(ctx context.Context, playlist librespot.SpotifyId, username string, revision []byte, op *playlist4pb.Op) error {
+func playlistPath(playlist librespot.SpotifyId) string {
+	return "/playlist/v2/playlist/" + playlist.Base62()
+}
+
+func rootlistPath(username string) string {
+	return "/playlist/v2/user/" + url.PathEscape(username) + "/rootlist"
+}
+
+// PlaylistRename sets a playlist's name, as a change based on revision. It
+// returns ErrPlaylistConflict when the playlist moved on since.
+func (c *Spclient) PlaylistRename(ctx context.Context, playlist librespot.SpotifyId, username string, revision []byte, name string) error {
+	return c.playlistChange(ctx, playlistPath(playlist), username, revision, &playlist4pb.Op{
+		Kind: playlist4pb.Op_UPDATE_LIST_ATTRIBUTES.Enum(),
+		UpdateListAttributes: &playlist4pb.UpdateListAttributes{
+			NewAttributes: &playlist4pb.ListAttributesPartialState{
+				Values: &playlist4pb.ListAttributes{Name: proto.String(name)},
+			},
+		},
+	})
+}
+
+// PlaylistMove moves the one item at index from to index to, as a change based
+// on revision. to is the item's index once it has been taken out of its old
+// place, which is where it ends up. It returns ErrPlaylistConflict when the
+// playlist moved on since.
+func (c *Spclient) PlaylistMove(ctx context.Context, playlist librespot.SpotifyId, username string, revision []byte, from, to int) error {
+	return c.playlistChange(ctx, playlistPath(playlist), username, revision, &playlist4pb.Op{
+		Kind: playlist4pb.Op_MOV.Enum(),
+		Mov: &playlist4pb.Mov{
+			FromIndex: proto.Int32(int32(from)),
+			Length:    proto.Int32(1),
+			ToIndex:   proto.Int32(int32(to)),
+		},
+	})
+}
+
+// PlaylistCreate creates an empty playlist named name and returns its URI. A
+// new playlist belongs to no rootlist yet; RootlistAdd puts it in one. It is
+// not retried: a lost answer would otherwise leave two playlists.
+func (c *Spclient) PlaylistCreate(ctx context.Context, username, name string) (string, error) {
+	body, err := proto.Marshal(&playlist4pb.ListUpdateRequest{
+		Attributes: &playlist4pb.ListAttributes{Name: proto.String(name)},
+		Info: &playlist4pb.ChangeInfo{
+			User:      proto.String(username),
+			Timestamp: proto.Int64(time.Now().UnixMilli()),
+		},
+	})
+	if err != nil {
+		return "", fmt.Errorf("failed marshalling ListUpdateRequest: %w", err)
+	}
+
+	resp, err := c.RequestOnce(ctx, "POST", "/playlist/v2/playlist", nil, nil, body)
+	if err != nil {
+		return "", err
+	}
+
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", &StatusError{Op: "playlist create", StatusCode: resp.StatusCode}
+	}
+
+	respBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", fmt.Errorf("failed reading response body: %w", err)
+	}
+
+	var reply playlist4pb.CreateListReply
+	if err := proto.Unmarshal(respBytes, &reply); err != nil {
+		return "", fmt.Errorf("failed unmarshalling CreateListReply: %w", err)
+	}
+	return reply.GetUri(), nil
+}
+
+// RootlistRevision returns the current revision of the user's rootlist.
+func (c *Spclient) RootlistRevision(ctx context.Context, username string) ([]byte, error) {
+	list, err := c.Rootlist(ctx, username, 0, 1)
+	if err != nil {
+		return nil, err
+	}
+	return list.GetRevision(), nil
+}
+
+// RootlistAdd puts a playlist at the top of the user's rootlist, as a change
+// based on revision. It returns ErrPlaylistConflict when the rootlist moved on
+// since.
+func (c *Spclient) RootlistAdd(ctx context.Context, username string, revision []byte, playlistUri string) error {
+	return c.playlistChange(ctx, rootlistPath(username), username, revision, &playlist4pb.Op{
+		Kind: playlist4pb.Op_ADD.Enum(),
+		Add: &playlist4pb.Add{
+			Items:    []*playlist4pb.Item{{Uri: proto.String(playlistUri)}},
+			AddFirst: proto.Bool(true),
+		},
+	})
+}
+
+// RootlistRemove takes a playlist out of the user's rootlist, as a change based
+// on revision: Spotify's delete for the owner, an unfollow for anyone else. It
+// returns ErrPlaylistConflict when the rootlist moved on since.
+//
+// A playlist is in the rootlist once, so it is removed by key rather than by
+// an index the caller would have to look up.
+func (c *Spclient) RootlistRemove(ctx context.Context, username string, revision []byte, playlistUri string) error {
+	return c.playlistChange(ctx, rootlistPath(username), username, revision, &playlist4pb.Op{
+		Kind: playlist4pb.Op_REM.Enum(),
+		Rem: &playlist4pb.Rem{
+			Items:      []*playlist4pb.Item{{Uri: proto.String(playlistUri)}},
+			ItemsAsKey: proto.Bool(true),
+		},
+	})
+}
+
+// playlistChange sends one operation as a change to the list at path (a
+// playlist or a rootlist) based on revision.
+func (c *Spclient) playlistChange(ctx context.Context, path, username string, revision []byte, op *playlist4pb.Op) error {
 	body, err := proto.Marshal(&playlist4pb.ListChanges{
 		BaseRevision: revision,
 		Deltas: []*playlist4pb.Delta{{
@@ -245,7 +357,7 @@ func (c *Spclient) playlistChange(ctx context.Context, playlist librespot.Spotif
 
 	// A change is not idempotent: resent after the server applied it but its
 	// answer got lost, an append would land twice.
-	resp, err := c.RequestOnce(ctx, "POST", fmt.Sprintf("/playlist/v2/playlist/%s/changes", playlist.Base62()), nil, nil, body)
+	resp, err := c.RequestOnce(ctx, "POST", path+"/changes", nil, nil, body)
 	if err != nil {
 		return err
 	}

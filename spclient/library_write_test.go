@@ -204,3 +204,80 @@ func (suite *RequestSuite) TestPlaylistRemoveSendsAnIndexRange() {
 	suite.False(op.GetRem().GetItemsAsKey(), "keyed by the item, Spotify would remove every duplicate of it")
 	suite.Equal("spotify:track:b", op.GetRem().GetItems()[0].GetUri())
 }
+
+func (suite *RequestSuite) lastChange() (string, *playlist4pb.ListChanges) {
+	got := suite.requests()[0]
+	var changes playlist4pb.ListChanges
+	suite.Require().NoError(proto.Unmarshal(got.body, &changes))
+	return got.path, &changes
+}
+
+func (suite *RequestSuite) TestPlaylistRenameSendsAListAttributesUpdate() {
+	suite.Require().NoError(suite.spclient.PlaylistRename(suite.T().Context(), testPlaylistId(suite), "user", []byte{9}, "New name"))
+
+	path, changes := suite.lastChange()
+	suite.Equal("/playlist/v2/playlist/37i9dQZF1DXcBWIGoYBM5M/changes", path)
+	suite.Equal([]byte{9}, changes.GetBaseRevision())
+	op := changes.GetDeltas()[0].GetOps()[0]
+	suite.Equal(playlist4pb.Op_UPDATE_LIST_ATTRIBUTES, op.GetKind())
+	suite.Equal("New name", op.GetUpdateListAttributes().GetNewAttributes().GetValues().GetName())
+}
+
+func (suite *RequestSuite) TestPlaylistMoveSendsASingleItemMove() {
+	suite.Require().NoError(suite.spclient.PlaylistMove(suite.T().Context(), testPlaylistId(suite), "user", []byte{9}, 4, 1))
+
+	_, changes := suite.lastChange()
+	op := changes.GetDeltas()[0].GetOps()[0]
+	suite.Equal(playlist4pb.Op_MOV, op.GetKind())
+	suite.Equal(int32(4), op.GetMov().GetFromIndex())
+	suite.Equal(int32(1), op.GetMov().GetLength())
+	suite.Equal(int32(1), op.GetMov().GetToIndex())
+}
+
+func (suite *RequestSuite) TestPlaylistCreateSendsTheNameAndReadsTheUri() {
+	suite.handler = func(_ int, w http.ResponseWriter) {
+		body, _ := proto.Marshal(&playlist4pb.CreateListReply{Uri: proto.String("spotify:playlist:new")})
+		_, _ = w.Write(body)
+	}
+
+	uri, err := suite.spclient.PlaylistCreate(suite.T().Context(), "user", "Mix")
+	suite.Require().NoError(err)
+	suite.Equal("spotify:playlist:new", uri)
+
+	got := suite.requests()[0]
+	suite.Equal("POST", got.method)
+	suite.Equal("/playlist/v2/playlist", got.path)
+	var req playlist4pb.ListUpdateRequest
+	suite.Require().NoError(proto.Unmarshal(got.body, &req))
+	suite.Equal("Mix", req.GetAttributes().GetName())
+}
+
+func (suite *RequestSuite) TestPlaylistCreateIsSentOnce() {
+	suite.handler = func(_ int, w http.ResponseWriter) { w.WriteHeader(http.StatusGatewayTimeout) }
+
+	_, err := suite.spclient.PlaylistCreate(suite.T().Context(), "user", "Mix")
+	suite.Error(err)
+	suite.Len(suite.requests(), 1)
+}
+
+func (suite *RequestSuite) TestRootlistAddPutsThePlaylistFirst() {
+	suite.Require().NoError(suite.spclient.RootlistAdd(suite.T().Context(), "us er", []byte{9}, "spotify:playlist:new"))
+
+	path, changes := suite.lastChange()
+	suite.Equal("/playlist/v2/user/us er/rootlist/changes", path)
+	op := changes.GetDeltas()[0].GetOps()[0]
+	suite.Equal(playlist4pb.Op_ADD, op.GetKind())
+	suite.True(op.GetAdd().GetAddFirst())
+	suite.Equal("spotify:playlist:new", op.GetAdd().GetItems()[0].GetUri())
+}
+
+func (suite *RequestSuite) TestRootlistRemoveRemovesByKey() {
+	suite.Require().NoError(suite.spclient.RootlistRemove(suite.T().Context(), "user", []byte{9}, "spotify:playlist:old"))
+
+	path, changes := suite.lastChange()
+	suite.Equal("/playlist/v2/user/user/rootlist/changes", path)
+	op := changes.GetDeltas()[0].GetOps()[0]
+	suite.Equal(playlist4pb.Op_REM, op.GetKind())
+	suite.True(op.GetRem().GetItemsAsKey())
+	suite.Equal("spotify:playlist:old", op.GetRem().GetItems()[0].GetUri())
+}
