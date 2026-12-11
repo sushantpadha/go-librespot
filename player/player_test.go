@@ -435,3 +435,42 @@ func TestStartPosition(t *testing.T) {
 		t.Fatalf("StartPosition with no duration = %d, want 0", got)
 	}
 }
+
+// TestReopenOutputFailureKeepsPreviousDevice ensures a device that fails to open
+// is not switched to: the previous one is reopened, playback carries on there,
+// and the next open uses it too.
+func TestReopenOutputFailureKeepsPreviousDevice(t *testing.T) {
+	out := &recordingOutput{}
+	p := newTestPlayer(t, out)
+	open := p.newOutput
+	p.newOutput = func(reader librespot.Float32Reader, volume float32, device string) (output.Output, error) {
+		if device == "bad" {
+			return nil, errors.New("no such device")
+		}
+		return open(reader, volume, device)
+	}
+
+	if err := p.ReopenOutput("hifi"); err != nil {
+		t.Fatalf("reopen with nothing playing failed: %v", err)
+	}
+	if err := p.SetPrimaryStream(rampSource(1000, 0, 0), false, false); err != nil {
+		t.Fatalf("load failed: %v", err)
+	}
+
+	for range 2 {
+		if err := p.ReopenOutput("bad"); err == nil {
+			t.Fatal("reopen on a device that fails to open must fail")
+		}
+	}
+
+	out.mu.Lock()
+	devices := append([]string(nil), out.devices...)
+	calls := append([]string(nil), out.calls...)
+	out.mu.Unlock()
+	if !slices.Equal(devices, []string{"hifi", "hifi", "hifi"}) {
+		t.Fatalf("expected the output to be reopened on \"hifi\" after each failure, got devices=%v", devices)
+	}
+	if calls[len(calls)-1] != "Resume" {
+		t.Fatalf("expected playback to resume on the previous device, got calls=%v", calls)
+	}
+}

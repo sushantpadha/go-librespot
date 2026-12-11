@@ -397,6 +397,7 @@ loop:
 			case playerCmdReopenOutput:
 				// Reopen the output on a new device without touching the Spotify
 				// session, keeping the current source and playback position.
+				prev := device
 				device = cmd.data.(string)
 
 				if out == nil {
@@ -404,6 +405,8 @@ loop:
 					// an output is opened. Callers wanting audio to resume (e.g.
 					// recovery after the device died) should issue a play/resume
 					// afterwards.
+					// ponytail: not validated, opening an output just to probe it
+					// would read from the source; it fails on the next open.
 					cmd.resp <- nil
 					break
 				}
@@ -417,33 +420,43 @@ loop:
 				out = nil
 				outErr = make(<-chan error)
 
-				newOut, err := p.newOutput(source, volume, device)
-				if err != nil {
-					// The old device is already gone; playback stays silent until
-					// an output is reopened. Surface the failure to the caller.
-					p.log.WithError(err).Warnf("failed reopening output on %q", device)
-					cmd.resp <- err
-					break
+				open := func(device string) (output.Output, error) {
+					o, err := p.newOutput(source, volume, device)
+					if err != nil {
+						return nil, err
+					}
+					if paused {
+						err = o.Pause()
+					} else {
+						err = o.Resume()
+					}
+					if err != nil {
+						_ = o.Close()
+						return nil, err
+					}
+					return o, nil
 				}
 
-				out = newOut
-				outErr = out.Error()
-
-				if paused {
-					err = out.Pause()
+				newOut, err := open(device)
+				if err != nil {
+					// Back to the device that worked, so that a failed switch
+					// neither leaves playback silent nor is remembered for the
+					// next open.
+					p.log.WithError(err).Warnf("failed reopening output on %q, back to %q", device, prev)
+					device = prev
+					var prevErr error
+					if newOut, prevErr = open(prev); prevErr != nil {
+						p.log.WithError(prevErr).Errorf("failed reopening output on %q", prev)
+					}
 				} else {
-					err = out.Resume()
-				}
-				if err != nil {
-					_ = out.Close()
-					out = nil
-					outErr = make(<-chan error)
-					cmd.resp <- err
-					break
+					p.log.Infof("reopened output device on %q", device)
 				}
 
-				p.log.Infof("reopened output device on %q", device)
-				cmd.resp <- nil
+				if newOut != nil {
+					out = newOut
+					outErr = out.Error()
+				}
+				cmd.resp <- err
 			case playerCmdClose:
 				break loop
 			default:
@@ -581,7 +594,7 @@ func (p *Player) PositionMs() int64 {
 // and volume. If playback is currently active it switches devices live (with a
 // brief audio gap); if nothing is playing it just records the device for the
 // next output open. It returns an error if the new device fails to open, in
-// which case playback is left stopped.
+// which case the previous device is kept and reopened.
 func (p *Player) ReopenOutput(device string) error {
 	resp := make(chan any, 1)
 	if !p.send(playerCmd{typ: playerCmdReopenOutput, data: device, resp: resp}) {
