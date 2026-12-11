@@ -102,12 +102,12 @@ func TestQueueIsEmptyWithoutContext(t *testing.T) {
 	require.Empty(t, out.(*ApiQueue).Tracks)
 }
 
-const (
-	ctxTrack0 = "spotify:track:0000000000000000000000"
-	ctxTrack1 = "spotify:track:1111111111111111111111"
-	ctxTrack2 = "spotify:track:2222222222222222222222"
-	queuedA   = "spotify:track:aaaaaaaaaaaaaaaaaaaaaa"
-	queuedB   = "spotify:track:bbbbbbbbbbbbbbbbbbbbbb"
+var (
+	ctxTrack0 = trackUri(0xc0)
+	ctxTrack1 = trackUri(0xc1)
+	ctxTrack2 = trackUri(0xc2)
+	queuedA   = trackUri(0xaa)
+	queuedB   = trackUri(0xbb)
 )
 
 // queuePlayer plays the first of three context tracks with two tracks queued
@@ -116,6 +116,7 @@ func queuePlayer(t *testing.T) *AppPlayer {
 	t.Helper()
 
 	p := newTestAppPlayer(t)
+	p.app.cfg = &Config{}
 	list, err := tracks.NewTrackListFromContext(t.Context(), &librespot.NullLogger{}, nil, &connectpb.Context{
 		Uri: "spotify:playlist:37i9dQZF1DX8vwRmUsEIMT",
 		Pages: []*connectpb.ContextPage{{Tracks: []*connectpb.ContextTrack{
@@ -208,4 +209,120 @@ func TestSkipToWithoutContext(t *testing.T) {
 
 	_, err := apiCall(t, p, ApiRequestTypeSkipTo, ApiQueueItem{Index: 0, Uri: queuedA}, nil)
 	require.ErrorIs(t, err, tracks.ErrNoUpcoming)
+}
+
+// takeJob removes the only queued job, for a test that runs it at a moment of
+// its choosing.
+func takeJob(t *testing.T, p *AppPlayer) loaderJob {
+	t.Helper()
+
+	require.Len(t, p.loader.queue, 1)
+	job := p.loader.queue[0]
+	p.loader.queue = nil
+	return job
+}
+
+// requireLoading checks that the published current track is uri, and that a
+// load of it is what the loader is left with.
+func requireLoading(t *testing.T, p *AppPlayer, uri string) {
+	t.Helper()
+
+	require.Equal(t, uri, p.state.tracks.CurrentTrack().Uri)
+	require.Equal(t, uri, p.state.player.Track.GetUri())
+	require.True(t, p.loadInFlight)
+	require.Len(t, p.loader.queue, 1)
+	require.Equal(t, "load "+uri, p.loader.queue[0].name)
+}
+
+func TestSkipTo(t *testing.T) {
+	for name, tt := range map[string]struct {
+		item ApiQueueItem
+		next []string
+	}{
+		"queued track":  {ApiQueueItem{Index: 1, Uri: queuedB}, []string{ctxTrack1, ctxTrack2}},
+		"context track": {ApiQueueItem{Index: 3, Uri: ctxTrack2}, []string{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := queuePlayer(t)
+
+			_, err := apiCall(t, p, ApiRequestTypeSkipTo, tt.item, func() { runQueuedJob(t, p) })
+			require.NoError(t, err)
+			requireLoading(t, p, tt.item.Uri)
+			require.Equal(t, tt.next, trackUris(p.state.player.NextTracks))
+		})
+	}
+}
+
+// Two clients skip to the same entry. The second passes the check against the
+// published state, which the first has not updated yet, and supersedes it after
+// its walk already moved the list. The second's walk then fails, and the player
+// must still end up playing where the list is.
+func TestSkipToFailingAfterSupersedingLoadsWhereTheListIs(t *testing.T) {
+	p := queuePlayer(t)
+	item := ApiQueueItem{Index: 0, Uri: queuedA}
+
+	req1, wait1 := NewApiRequest(ApiRequestTypeSkipTo, item)
+	_, err := p.handleApiRequest(req1)
+	require.ErrorIs(t, err, errReplyDeferred)
+	first := p.loader.execute(takeJob(t, p), t.Context())
+
+	req2, wait2 := NewApiRequest(ApiRequestTypeSkipTo, item)
+	_, err = p.handleApiRequest(req2)
+	require.ErrorIs(t, err, errReplyDeferred)
+
+	p.applyLoaderResult(first)
+	_, err = wait1(t.Context())
+	require.ErrorIs(t, err, ErrSuperseded)
+
+	runQueuedJob(t, p)
+	_, err = wait2(t.Context())
+	require.ErrorIs(t, err, tracks.ErrUpcomingChanged)
+
+	requireLoading(t, p, queuedA)
+	require.Equal(t, []string{queuedB, ctxTrack1, ctxTrack2}, trackUris(p.state.player.NextTracks))
+
+	// The listing is right again, so skipping by it works.
+	p.loader.queue = nil
+	_, err = apiCall(t, p, ApiRequestTypeSkipTo, ApiQueueItem{Index: 0, Uri: queuedB}, func() { runQueuedJob(t, p) })
+	require.NoError(t, err)
+	requireLoading(t, p, queuedB)
+}
+
+// A failed jump that superseded nothing leaves everything as it was.
+func TestSkipToFailingAloneChangesNothing(t *testing.T) {
+	p := queuePlayer(t)
+	p.publishSnapshot(p.state.tracks.Snapshot(t.Context(), nil))
+
+	req, wait := NewApiRequest(ApiRequestTypeSkipTo, ApiQueueItem{Index: 0, Uri: queuedA})
+	_, err := p.handleApiRequest(req)
+	require.ErrorIs(t, err, errReplyDeferred)
+
+	// A removal not yet published took A away before the jump ran.
+	require.NoError(t, p.state.tracks.RemoveFromQueue(0, queuedA))
+	runQueuedJob(t, p)
+	_, err = wait(t.Context())
+	require.ErrorIs(t, err, tracks.ErrUpcomingChanged)
+
+	require.False(t, p.loadInFlight)
+	require.Empty(t, p.loader.queue)
+	require.Equal(t, ctxTrack0, p.state.player.Track.GetUri())
+}
+
+// A failed jump that dropped the load of the current track loads it again.
+func TestSkipToFailingAfterDroppingALoadLoadsAgain(t *testing.T) {
+	p := queuePlayer(t)
+	p.publishSnapshot(p.state.tracks.Snapshot(t.Context(), nil))
+	p.loadCurrentTrack(false, true, false, 0, func(error) {})
+	takeJob(t, p) // dropped by the jump
+
+	req, wait := NewApiRequest(ApiRequestTypeSkipTo, ApiQueueItem{Index: 0, Uri: queuedA})
+	_, err := p.handleApiRequest(req)
+	require.ErrorIs(t, err, errReplyDeferred)
+
+	require.NoError(t, p.state.tracks.RemoveFromQueue(0, queuedA))
+	runQueuedJob(t, p)
+	_, err = wait(t.Context())
+	require.ErrorIs(t, err, tracks.ErrUpcomingChanged)
+
+	requireLoading(t, p, ctxTrack0)
 }

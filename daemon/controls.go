@@ -1422,13 +1422,31 @@ func (p *AppPlayer) jumpTo(name string, delay time.Duration, reply replyTo, walk
 	// Skipping straight to a chosen track is a jump, so the DJ introduces it
 	// with its jump line rather than the one for arriving in sequence.
 	p.narrationJumped = true
+
+	// The jump supersedes whatever is in flight before its walk has run. Should
+	// the walk then fail, nothing would be published or loaded, while a load it
+	// dropped or a step whose result it discarded may have left the player and
+	// the list apart: the failure path puts them back together.
+	supersedesLoad := p.loadInFlight
+	walked := p.state.tracks
 	p.loadGen++
 
-	p.listJobReply(name, classLoad, nil, reply, walk,
+	var landed *tracks.Snapshot // where a failed walk left the list
+	p.listJobReply(name, classLoad, nil, reply,
+		func(ctx context.Context, list *tracks.List) error {
+			err := walk(ctx, list)
+			if err != nil {
+				landed = list.Snapshot(ctx, nil)
+			}
+			return err
+		},
 		func(p *AppPlayer, snap *tracks.Snapshot, err error) {
 			if err != nil {
 				p.narrationJumped = false
 				p.app.log.WithError(err).Warn("failed skipping to track")
+				if landed != nil && p.state.tracks == walked {
+					p.recoverFailedJump(landed, supersedesLoad)
+				}
 				reply.done(nil, err)
 				return
 			}
@@ -1443,6 +1461,30 @@ func (p *AppPlayer) jumpTo(name string, delay time.Duration, reply replyTo, walk
 				}
 			})
 		})
+}
+
+// recoverFailedJump brings the state back in line with the list after a jump
+// whose walk failed. The list may have been moved by a step the jump superseded,
+// and a load it superseded leaves nothing playing; either way the current track
+// is published and loaded again. Otherwise nothing changed and nothing is done.
+func (p *AppPlayer) recoverFailedJump(landed *tracks.Snapshot, supersededLoad bool) {
+	moved := landed.Current.GetUri() != p.state.player.Track.GetUri() ||
+		!proto.Equal(landed.Index, p.state.player.Index)
+	if !moved && !supersededLoad {
+		return
+	}
+
+	p.publishSnapshot(landed)
+	if moved {
+		p.state.player.Timestamp = time.Now().UnixMilli()
+		p.state.player.PositionAsOfTimestamp = 0
+	}
+
+	p.loadCurrentTrack(p.state.player.IsPaused, true, true, 0, func(err error) {
+		if err != nil {
+			p.app.log.WithError(err).Warn("failed loading current track (failed jump)")
+		}
+	})
 }
 
 // maxConsecutiveUnplayableSkips caps how many refused/restricted tracks advanceNext will skip
