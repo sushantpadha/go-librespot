@@ -311,7 +311,7 @@ func TestSkipTo(t *testing.T) {
 		next []string
 	}{
 		"queued track":  {ApiQueueItem{Index: 1, Uri: queuedB}, []string{ctxTrack1, ctxTrack2}},
-		"context track": {ApiQueueItem{Index: 3, Uri: ctxTrack2}, []string{}},
+		"context track": {ApiQueueItem{Index: 3, Uri: ctxTrack2}, []string{queuedA, queuedB}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := queuePlayer(t)

@@ -1405,8 +1405,10 @@ paths:
     post:
       operationId: playerSkipTo
       description: >-
-        Jump to an entry of the /player/queue listing. Queued tracks before it
-        are dropped and context tracks before it skipped; repeat and shuffle
+        Jump to an entry of the /player/queue listing. Jumping to a queued track
+        drops the queued tracks before it. Jumping to a context track skips the
+        context tracks before it and keeps the queue, which plays next after
+        that track; repeat and shuffle
         are left as they are.
       requestBody:
         required: true

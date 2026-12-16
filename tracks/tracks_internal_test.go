@@ -335,12 +335,24 @@ func (suite *TrackListInternalSuite) TestSkipToUpcomingContextTrack() {
 	suite.NoError(suite.list.SkipToUpcoming(context.Background(), 3, trackUri(2)))
 	suite.Equal(trackUri(2), suite.list.CurrentTrack().Uri)
 	suite.Equal(&connectpb.ContextIndex{Page: 0, Track: 2}, suite.list.Index())
-	suite.Equal([]string{trackUri(3), trackUri(4)},
-		uris(suite.list.NextTracks(context.Background(), nil)), "the queue was dropped")
+	suite.Equal([]string{"spotify:track:queued1", "spotify:track:queued2", trackUri(3), trackUri(4)},
+		uris(suite.list.NextTracks(context.Background(), nil)), "the queue stays")
 	suite.Equal([]string{trackUri(0), trackUri(1)}, uris(suite.list.PrevTracks()), "c1 was skipped")
 
 	suite.True(suite.list.GoNext(context.Background()))
+	suite.Equal("spotify:track:queued1", suite.list.CurrentTrack().Uri)
+}
+
+// A queued track that is playing is finished once a context track is jumped to.
+func (suite *TrackListInternalSuite) TestSkipToUpcomingContextTrackWhileQueuePlaying() {
+	suite.queueOf2()
+	suite.Require().True(suite.list.GoNext(context.Background()))
+	suite.Require().Equal("spotify:track:queued1", suite.list.CurrentTrack().Uri)
+
+	suite.NoError(suite.list.SkipToUpcoming(context.Background(), 3, trackUri(3)))
 	suite.Equal(trackUri(3), suite.list.CurrentTrack().Uri)
+	suite.Equal([]string{"spotify:track:queued2", trackUri(4)},
+		uris(suite.list.NextTracks(context.Background(), nil)))
 }
 
 func (suite *TrackListInternalSuite) TestSkipToUpcomingRejectsBadEntries() {

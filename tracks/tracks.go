@@ -508,9 +508,10 @@ func (tl *List) RemoveFromQueue(index int, uri string) error {
 }
 
 // SkipToUpcoming positions the list on the track at index of the upcoming
-// tracks, as NextTracks lists them. Queued tracks before it are dropped, and
-// context tracks before it skipped; jumping to a context track so drops the
-// whole queue. uri must name the track found there.
+// tracks, as NextTracks lists them. Jumping to a queued track drops the queued
+// tracks before it. Jumping to a context track skips the context tracks before
+// it and keeps the queue, which plays next after the track jumped to. uri must
+// name the track found there.
 func (tl *List) SkipToUpcoming(ctx context.Context, index int, uri string) error {
 	start, n := tl.upcomingQueue()
 	if index < 0 {
@@ -542,7 +543,9 @@ func (tl *List) SkipToUpcoming(ctx context.Context, index int, uri string) error
 		return ErrUpcomingChanged
 	}
 
-	tl.queue = nil
+	// The track now playing is a context track, so a queued track that was
+	// playing is done; the tracks queued after it stay queued.
+	tl.queue = slices.Clone(tl.queue[start:])
 	tl.playingQueue = false
 	tl.tracks.move(iter)
 	return nil
