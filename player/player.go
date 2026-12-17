@@ -39,6 +39,14 @@ const CdnUrlQuarantineDuration = 15 * time.Minute
 
 var ErrPlayerClosed = errors.New("player is closed")
 
+// ErrPlayerBusy is returned when a source change cannot start because the audio
+// source is stalled in a read, typically on a slow chunk download.
+var ErrPlayerBusy = errors.New("player is busy: the audio source is stalled")
+
+// defaultSetTimeout bounds how long SetPrimaryStream and SetSecondaryStream
+// wait. The daemon calls them from its request loop.
+const defaultSetTimeout = 3 * time.Second
+
 func ptr[T any](v T) *T {
 	return &v
 }
@@ -68,9 +76,11 @@ type Player struct {
 	// ReopenOutput.
 	defaultAudioDevice string
 
-	cmd    chan playerCmd
-	ev     chan Event
-	closed chan struct{}
+	cmd chan playerCmd
+	// setTimeout overrides defaultSetTimeout when set.
+	setTimeout time.Duration
+	ev         chan Event
+	closed     chan struct{}
 
 	volumeSteps uint32
 
@@ -99,7 +109,16 @@ type playerCmd struct {
 	typ  playerCmdType
 	data any
 	resp chan any
+	// claim is set for source changes: see Player.setStream.
+	claim *atomic.Int32
 }
+
+// States of playerCmd.claim.
+const (
+	claimPending   = iota // queued, not started
+	claimStarted          // manageLoop is applying it
+	claimAbandoned        // the caller timed out and returned an error
+)
 
 type playerCmdDataSet struct {
 	source  librespot.AudioSource
@@ -271,6 +290,12 @@ loop:
 			switch cmd.typ {
 			case playerCmdSet:
 				data := cmd.data.(playerCmdDataSet)
+				// Wait for a stalled read to end, unless the caller gave up.
+				if !source.waitIdle(func() bool { return cmd.claim.Load() == claimAbandoned }) ||
+					!cmd.claim.CompareAndSwap(claimPending, claimStarted) {
+					cmd.resp <- ErrPlayerBusy
+					break
+				}
 				if !data.primary {
 					source.SetSecondary(data.source)
 					cmd.resp <- nil
@@ -607,24 +632,56 @@ func (p *Player) ReopenOutput(device string) error {
 	return nil
 }
 
-func (p *Player) SetPrimaryStream(source librespot.AudioSource, paused, drop bool) error {
-	resp := make(chan any)
-	if !p.send(playerCmd{typ: playerCmdSet, data: playerCmdDataSet{source: source, primary: true, paused: paused, drop: drop}, resp: resp}) {
-		return ErrPlayerClosed
+// setStream hands a source change to manageLoop and waits at most setTimeout
+// for it to finish. Applying one blocks on the source's lock, which a stalled
+// read holds, so manageLoop first waits for the lock without taking it. If the
+// caller times out before manageLoop has started, the change is abandoned and
+// never applies. Once started it runs to completion, and the caller waits for
+// it. The one window left is a read that stalls between the lock check and the
+// change itself: the change then applies when that read returns, after the
+// caller got ErrPlayerBusy.
+func (p *Player) setStream(data playerCmdDataSet) error {
+	timeout := p.setTimeout
+	if timeout <= 0 {
+		timeout = defaultSetTimeout
 	}
-	if err := <-resp; err != nil {
-		return err.(error)
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	resp := make(chan any, 1)
+	cmd := playerCmd{typ: playerCmdSet, data: data, resp: resp, claim: new(atomic.Int32)}
+	select {
+	case p.cmd <- cmd:
+	case <-p.closed:
+		return ErrPlayerClosed
+	case <-timer.C:
+		return ErrPlayerBusy
 	}
 
-	return nil
+	select {
+	case err := <-resp:
+		if err != nil {
+			return err.(error)
+		}
+		return nil
+	case <-timer.C:
+		if cmd.claim.CompareAndSwap(claimPending, claimAbandoned) {
+			return ErrPlayerBusy
+		}
+		// Already started: it is not blocked on the source, so it finishes.
+		if err := <-resp; err != nil {
+			return err.(error)
+		}
+		return nil
+	}
 }
 
-func (p *Player) SetSecondaryStream(source librespot.AudioSource) {
-	resp := make(chan any)
-	if !p.send(playerCmd{typ: playerCmdSet, data: playerCmdDataSet{source: source, primary: false}, resp: resp}) {
-		return
-	}
-	<-resp
+func (p *Player) SetPrimaryStream(source librespot.AudioSource, paused, drop bool) error {
+	return p.setStream(playerCmdDataSet{source: source, primary: true, paused: paused, drop: drop})
+}
+
+func (p *Player) SetSecondaryStream(source librespot.AudioSource) error {
+	return p.setStream(playerCmdDataSet{source: source})
 }
 
 func (p *Player) httpChunkedReaderFromStorageResolve(log librespot.Logger, client *http.Client, storageResolve *downloadpb.StorageResolveResponse) (*audio.HttpChunkedReader, error) {

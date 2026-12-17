@@ -5,6 +5,7 @@ import (
 	"io"
 	"math"
 	"sync"
+	"time"
 
 	librespot "github.com/devgianlu/go-librespot"
 )
@@ -88,6 +89,19 @@ func NewSwitchingAudioSource(crossfadeSamples int) *SwitchingAudioSource {
 	}
 
 	return s
+}
+
+// waitIdle blocks until no read holds the source's lock, or until abandoned
+// reports true. It reports whether the source went idle. It takes no lock.
+func (s *SwitchingAudioSource) waitIdle(abandoned func() bool) bool {
+	for !s.mu.TryLock() {
+		if abandoned() {
+			return false
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	s.mu.Unlock()
+	return true
 }
 
 func (s *SwitchingAudioSource) SetPrimary(source librespot.AudioSource) {

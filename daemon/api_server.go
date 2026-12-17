@@ -497,6 +497,9 @@ func (s *ConcreteApiServer) handleRequest(req ApiRequest, w http.ResponseWriter)
 			errors.Is(resp.err, tracks.ErrUpcomingChanged):
 			w.WriteHeader(http.StatusConflict)
 			return
+		case errors.Is(resp.err, player.ErrPlayerBusy):
+			http.Error(w, resp.err.Error(), http.StatusServiceUnavailable)
+			return
 		case errors.Is(resp.err, ErrBadRequest), errors.Is(resp.err, tracks.ErrNoUpcoming), errors.Is(resp.err, ErrNoContext):
 			w.WriteHeader(http.StatusBadRequest)
 			return

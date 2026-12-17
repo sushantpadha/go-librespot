@@ -3,7 +3,10 @@
 package player
 
 import (
+	"errors"
+
 	"fmt"
+	librespot "github.com/devgianlu/go-librespot"
 	"os"
 	"runtime/pprof"
 	"sync"
@@ -99,5 +102,56 @@ func TestStalledReadDoesNotBlockPositionCalls(t *testing.T) {
 				t.Fatalf("seeks applied = %v, want [7000]", src.seeks)
 			}
 		})
+	}
+}
+
+// A source change issued during a stalled read returns ErrPlayerBusy within the
+// bound, while position and seek keep answering. The abandoned change must not
+// apply after the read returns.
+func TestStalledReadBoundsSourceChange(t *testing.T) {
+	src := &stallSource{
+		fakeSource: *rampSource(SampleRate*Channels*20, 0, 0),
+		entered:    make(chan struct{}, 1),
+		release:    make(chan struct{}),
+	}
+	out := &recordingOutput{}
+	p := newTestPlayer(t, out)
+	p.setTimeout = 50 * time.Millisecond
+	if err := p.SetPrimaryStream(src, false, false); err != nil {
+		t.Fatal(err)
+	}
+
+	readDone := make(chan struct{})
+	go func() {
+		_, _ = out.source.Read(make([]float32, 64))
+		close(readDone)
+	}()
+	<-src.entered
+
+	next := rampSource(100, 0, 0)
+	for name, f := range map[string]func() error{
+		"SetPrimaryStream":   func() error { return p.SetPrimaryStream(next, false, false) },
+		"SetSecondaryStream": func() error { return p.SetSecondaryStream(next) },
+	} {
+		var err error
+		within(t, name, func() { err = f() })
+		if !errors.Is(err, ErrPlayerBusy) {
+			t.Fatalf("%s = %v, want ErrPlayerBusy", name, err)
+		}
+	}
+	within(t, "PositionMs", func() { p.PositionMs() })
+	// recordingOutput.Drop takes the source lock, so seek is checked on the source.
+	within(t, "SetPositionMs", func() { _ = out.source.SetPositionMs(5000) })
+
+	close(src.release)
+	<-readDone
+	// A following call proves manageLoop is not wedged and has seen the
+	// abandoned changes.
+	within(t, "PositionMs after release", func() { p.PositionMs() })
+	out.source.mu.Lock()
+	cur, sec := out.source.source[out.source.which], out.source.source[!out.source.which]
+	out.source.mu.Unlock()
+	if cur != librespot.AudioSource(src) || sec != nil {
+		t.Fatalf("abandoned change applied: primary=%v secondary=%v", cur, sec)
 	}
 }
