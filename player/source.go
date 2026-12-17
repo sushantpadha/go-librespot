@@ -23,7 +23,16 @@ const lookaheadHeadroom = 8 * 1024
 type SwitchingAudioSource struct {
 	source map[bool]librespot.AudioSource
 	which  bool
+	mu     sync.Mutex
 	cond   *sync.Cond
+
+	// Read holds mu while the decoder waits on the network. Control calls
+	// that find mu taken do not wait: a seek is parked here and applied by
+	// the next Read, a position is answered from lastPos.
+	ctlMu   sync.Mutex
+	seekTo  int64
+	seeking bool
+	lastPos int64
 
 	done chan struct{}
 
@@ -67,10 +76,11 @@ func NewSwitchingAudioSource(crossfadeSamples int) *SwitchingAudioSource {
 
 	s := &SwitchingAudioSource{
 		source:           map[bool]librespot.AudioSource{},
-		cond:             sync.NewCond(&sync.Mutex{}),
 		done:             make(chan struct{}, 1),
 		crossfadeSamples: crossfadeSamples,
 	}
+
+	s.cond = sync.NewCond(&s.mu)
 
 	if crossfadeSamples > 0 {
 		s.buf = make([]float32, crossfadeSamples+lookaheadHeadroom)
@@ -93,6 +103,9 @@ func (s *SwitchingAudioSource) SetPrimary(source librespot.AudioSource) {
 		// in-flight crossfade tail.
 		s.resetCrossfade()
 		s.source[s.which] = source
+		s.ctlMu.Lock()
+		s.seeking = false
+		s.ctlMu.Unlock()
 	}
 
 	// If the same source was also prefetched into the secondary slot (e.g. a
@@ -120,6 +133,8 @@ func (s *SwitchingAudioSource) Done() <-chan struct{} {
 func (s *SwitchingAudioSource) Read(p []float32) (n int, err error) {
 	s.cond.L.Lock()
 	defer s.cond.L.Unlock()
+
+	_ = s.applySeek()
 
 	if s.crossfadeSamples == 0 || s.primaryDeclinesCrossfade() {
 		return s.readDirect(p)
@@ -404,8 +419,27 @@ func (s *SwitchingAudioSource) reportDone() {
 }
 
 func (s *SwitchingAudioSource) SetPositionMs(pos int64) error {
-	s.cond.L.Lock()
-	defer s.cond.L.Unlock()
+	s.ctlMu.Lock()
+	s.seekTo, s.seeking = pos, true
+	s.ctlMu.Unlock()
+
+	if !s.mu.TryLock() {
+		return nil
+	}
+	defer s.mu.Unlock()
+
+	return s.applySeek()
+}
+
+// applySeek performs the parked seek, if any. The caller holds mu.
+func (s *SwitchingAudioSource) applySeek() error {
+	s.ctlMu.Lock()
+	pos, ok := s.seekTo, s.seeking
+	s.seeking = false
+	s.ctlMu.Unlock()
+	if !ok {
+		return nil
+	}
 
 	if s.source[s.which] == nil {
 		return nil
@@ -430,9 +464,26 @@ func (s *SwitchingAudioSource) SetPositionMs(pos int64) error {
 }
 
 func (s *SwitchingAudioSource) PositionMs() int64 {
-	s.cond.L.Lock()
-	defer s.cond.L.Unlock()
+	s.ctlMu.Lock()
+	pos, seeking, last := s.seekTo, s.seeking, s.lastPos
+	s.ctlMu.Unlock()
+	if seeking {
+		return pos
+	}
 
+	if !s.mu.TryLock() {
+		return last
+	}
+	defer s.mu.Unlock()
+
+	pos = s.positionMs()
+	s.ctlMu.Lock()
+	s.lastPos = pos
+	s.ctlMu.Unlock()
+	return pos
+}
+
+func (s *SwitchingAudioSource) positionMs() int64 {
 	if s.source[s.which] == nil {
 		return 0
 	}
