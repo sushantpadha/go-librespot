@@ -60,7 +60,8 @@ func (f *fakeSource) Read(p []float32) (int, error) {
 func (f *fakeSource) SetPositionMs(pos int64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.pos = int(pos) * SampleRate / 1000 * Channels
+	// Like a decoder, a position past the end lands at EOF.
+	f.pos = min(int(pos)*SampleRate/1000*Channels, len(f.samples))
 	return nil
 }
 

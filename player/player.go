@@ -47,6 +47,10 @@ var ErrPlayerBusy = errors.New("player is busy: the audio source is stalled")
 // wait. The daemon calls them from its request loop.
 const defaultSetTimeout = 3 * time.Second
 
+// defaultOutputTimeout bounds how long manageLoop waits for an output to start
+// or flush.
+const defaultOutputTimeout = 2 * time.Second
+
 func ptr[T any](v T) *T {
 	return &v
 }
@@ -79,8 +83,11 @@ type Player struct {
 	cmd chan playerCmd
 	// setTimeout overrides defaultSetTimeout when set.
 	setTimeout time.Duration
-	ev         chan Event
-	closed     chan struct{}
+
+	// outputTimeout overrides defaultOutputTimeout when set.
+	outputTimeout time.Duration
+	ev            chan Event
+	closed        chan struct{}
 
 	volumeSteps uint32
 
@@ -333,7 +340,7 @@ loop:
 						break
 					}
 				} else {
-					if err := out.Resume(); err != nil {
+					if err := p.resume(out); err != nil {
 						cmd.resp <- err
 						break
 					}
@@ -350,7 +357,7 @@ loop:
 				}
 			case playerCmdPlay:
 				if out != nil {
-					if err := out.Resume(); err != nil {
+					if err := p.resume(out); err != nil {
 						cmd.resp <- err
 					} else {
 						paused = false
@@ -389,12 +396,12 @@ loop:
 				if out != nil {
 					if err := source.SetPositionMs(cmd.data.(int64)); err != nil {
 						cmd.resp <- err
-					} else if err = out.Drop(); err != nil {
+					} else if err = p.bounded(out.Drop); err != nil {
 						cmd.resp <- err
 					} else {
 						// Drop no longer restarts the stream; resume unless paused.
 						if !paused {
-							err = out.Resume()
+							err = p.resume(out)
 						}
 						cmd.resp <- err
 					}
@@ -453,7 +460,7 @@ loop:
 					if paused {
 						err = o.Pause()
 					} else {
-						err = o.Resume()
+						err = p.resume(o)
 					}
 					if err != nil {
 						_ = o.Close()
@@ -514,6 +521,36 @@ loop:
 		_ = out.Close()
 		out = nil
 	}
+}
+
+// bounded runs an output call that may wait on the audio server and gives up
+// on it after outputTimeout, so manageLoop keeps taking commands. A call that
+// gave up keeps running and its result is dropped.
+func (p *Player) bounded(f func() error) error {
+	timeout := p.outputTimeout
+	if timeout <= 0 {
+		timeout = defaultOutputTimeout
+	}
+	res := make(chan error, 1)
+	go func() { res <- f() }()
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case err := <-res:
+		return err
+	case <-timer.C:
+		p.log.Warnf("output did not answer within %s, carrying on", timeout)
+		return nil
+	}
+}
+
+// resume starts an output. PulseAudio's Start waits for the server to report
+// the stream started, which never happens when the source has no data left
+// (a seek to the end). The source has then reported done, and manageLoop ends
+// the track.
+func (p *Player) resume(out output.Output) error {
+	return p.bounded(out.Resume)
 }
 
 func (p *Player) HasBeenPlayingFor() time.Duration {

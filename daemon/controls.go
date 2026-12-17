@@ -1281,8 +1281,14 @@ func (p *AppPlayer) seek(position int64) error {
 		return fmt.Errorf("no primary stream")
 	}
 
+	// A seek to the end is a skip to the next track. Seeking the decoder there
+	// leaves an empty stream that the audio server never reports as started.
+	if duration := int64(p.primaryStream.Media.Duration()); position >= duration {
+		return p.skipNext(nil)
+	}
+
 	oldPosition := p.player.PositionMs()
-	position = max(0, min(position, int64(p.primaryStream.Media.Duration())))
+	position = max(0, position)
 
 	p.app.log.Debugf("seek track to %dms", position)
 	if err := p.player.SeekMs(position); err != nil {
