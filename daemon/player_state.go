@@ -29,6 +29,9 @@ type State struct {
 	tracks  *tracks.List
 	queueID uint64
 
+	// autoplay is what has been played since autoplay began.
+	autoplay autoplayMemory
+
 	// queued is the queued tracks still to play, up to tracks.MaxQueueListing,
 	// published alongside NextTracks for the /player/queue listing.
 	queued []*connectpb.ProvidedTrack
@@ -93,6 +96,7 @@ func (s *State) setActive(val bool) {
 }
 
 func (s *State) reset() {
+	s.autoplay.clear()
 	s.active = false
 	s.activeSince = time.Time{}
 	s.player = &connectpb.PlayerState{

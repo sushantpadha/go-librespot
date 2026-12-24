@@ -325,6 +325,23 @@ type skipToFunc func(*connectpb.ContextTrack) bool
 // and walking it to the starting track runs on the loader lane, and the track
 // it lands on is loaded once it has.
 func (p *AppPlayer) loadContext(spotCtx *connectpb.Context, skipTo skipToFunc, paused, drop bool, then func(error)) {
+	p.loadContextAs(spotCtx, skipTo, paused, drop, false, then)
+}
+
+// loadContextAs is loadContext, for a context that is an autoplay station or
+// not. Whatever the user starts ends autoplay's memory of what it has played; a
+// station carries on from it, and leaves out of its list what it holds.
+func (p *AppPlayer) loadContextAs(spotCtx *connectpb.Context, skipTo skipToFunc, paused, drop, autoplay bool, then func(error)) {
+	var listOpts []tracks.Option
+	if autoplay {
+		// A copy for the loader lane, taken before this station's own songs
+		// are added to the memory: they must not leave their own station.
+		listOpts = append(listOpts, tracks.WithExcluded(p.state.autoplay.played()))
+		p.state.autoplay.begin()
+	} else {
+		p.state.autoplay.clear()
+	}
+
 	p.state.setPaused(paused)
 
 	sessionId := make([]byte, 16)
@@ -382,7 +399,7 @@ func (p *AppPlayer) loadContext(spotCtx *connectpb.Context, skipTo skipToFunc, p
 		class: classLoad,
 		gen:   p.loadGen,
 		run: func(ctx context.Context) loaderResult {
-			list, snap, err := resolveContext(ctx, p.app.log, p.sess.Spclient(), spotCtx, skipTo, shuffle, queued)
+			list, snap, err := resolveContext(ctx, p.app.log, p.sess.Spclient(), spotCtx, skipTo, shuffle, queued, listOpts...)
 			if err != nil {
 				return loaderResult{
 					err:    err,
@@ -424,6 +441,12 @@ func (p *AppPlayer) transferContext(transferState *connectpb.TransferState, sent
 	current := transferState.Playback.CurrentTrack
 	queue := transferState.Queue
 	stream := p.primaryStream
+
+	// A transfer is the user starting something, except for a continuation,
+	// which only brings this device's list up to date with what plays.
+	if !continuation {
+		p.state.autoplay.clear()
+	}
 
 	p.loadGen++
 
@@ -706,8 +729,8 @@ func highestQueueID(queued []*connectpb.ContextTrack) uint64 {
 // resolveContext resolves a context and walks it to the track playback should
 // start from. Runs on the loader lane: the list it builds is not the daemon's
 // until the result is applied.
-func resolveContext(ctx context.Context, log librespot.Logger, sp *spclient.Spclient, spotCtx *connectpb.Context, skipTo skipToFunc, shuffle bool, queued []*connectpb.ContextTrack) (*tracks.List, *tracks.Snapshot, error) {
-	list, err := tracks.NewTrackListFromContext(ctx, log, sp, spotCtx)
+func resolveContext(ctx context.Context, log librespot.Logger, sp *spclient.Spclient, spotCtx *connectpb.Context, skipTo skipToFunc, shuffle bool, queued []*connectpb.ContextTrack, opts ...tracks.Option) (*tracks.List, *tracks.Snapshot, error) {
+	list, err := tracks.NewTrackListFromContext(ctx, log, sp, spotCtx, opts...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed creating track list: %w", err)
 	}
@@ -1027,6 +1050,7 @@ func (p *AppPlayer) commitLoad(stream *player.Stream, uri string, paused bool, t
 	// Track wholesale with a fresh ProvidedTrack from the track list.
 	enrichTrackMetadata(p.state.player.Track, stream.Media)
 	p.app.metaCache.putStream(uri, stream.Media)
+	p.state.autoplay.note(songUris(uri, stream.Media))
 
 	p.state.player.Timestamp = time.Now().UnixMilli()
 	p.state.player.PositionAsOfTimestamp = trackPosition
@@ -1525,6 +1549,12 @@ func (p *AppPlayer) advanceNext(forceNext, drop bool, delay time.Duration, then 
 	repeatingContext := p.state.player.Options.RepeatingContext
 	p.loadGen++
 
+	// While autoplay runs, what it has played is the better seed: it reaches
+	// back over earlier stations, where a station's own list is only its own
+	// songs. Read here on the loop; the walk below runs on the loader lane.
+	// With fewer songs than a seed holds, the station's list is as good.
+	recent := p.state.autoplay.recent(maxAutoplaySeedTracks)
+
 	var hasNextTrack bool
 	var seed []string
 	p.listJob("advance", classNav, nil,
@@ -1541,9 +1571,7 @@ func (p *AppPlayer) advanceNext(forceNext, drop bool, delay time.Duration, then 
 			// with what was recently played. Gathered here because the list is
 			// only reachable from this side.
 			if !hasNextTrack {
-				for _, track := range list.AllTracks(maxAutoplaySeedTracks) {
-					seed = append(seed, track.Uri)
-				}
+				seed = autoplaySeed(recent, list)
 			}
 
 			return nil
@@ -1558,6 +1586,22 @@ func (p *AppPlayer) advanceNext(forceNext, drop bool, delay time.Duration, then 
 			p.publishSnapshot(snap)
 			p.advanceTo(hasNextTrack, seed, drop, delay, then)
 		})
+}
+
+// autoplaySeed picks the songs that seed the next station, newest last. recent
+// is what autoplay has played so far, which reaches back over earlier stations
+// where a station's own list is only its own songs; with fewer than a seed
+// holds, the list that ran out is as good.
+func autoplaySeed(recent []string, list *tracks.List) []string {
+	if len(recent) >= maxAutoplaySeedTracks {
+		return recent
+	}
+
+	var seed []string
+	for _, track := range list.AllTracks(maxAutoplaySeedTracks) {
+		seed = append(seed, track.Uri)
+	}
+	return seed
 }
 
 // advanceTo starts whatever advanceNext settled on, or hands over to autoplay
@@ -1702,7 +1746,7 @@ func (p *AppPlayer) startAutoplay(prevTrackUris []string, drop bool, then func(b
 				}
 
 				p.app.log.Debugf("resolved autoplay station: %s", spotCtx.Uri)
-				p.loadContext(spotCtx, func(_ *connectpb.ContextTrack) bool { return true }, false, drop, func(err error) {
+				p.loadContextAs(spotCtx, func(_ *connectpb.ContextTrack) bool { return true }, false, drop, true, func(err error) {
 					if err != nil {
 						p.app.log.WithError(err).Warnf("failed loading station for %s", contextUri)
 						then(false, nil)

@@ -46,22 +46,54 @@ type List struct {
 	queue        []*connectpb.ContextTrack
 }
 
-func NewTrackListFromContext(ctx context.Context, log_ librespot.Logger, sp *spclient.Spclient, spotCtx *connectpb.Context) (_ *List, err error) {
+// Option changes how a List is built.
+type Option func(*List)
+
+// WithExcluded leaves out of the list every track whose uri is in uris, as the
+// pages of the context arrive. This is for an autoplay station that must not
+// repeat songs already played. The set is read from the loader lane for as long
+// as the list lives, so the caller must not change it afterwards.
+//
+// Filtering where pages are taken in means that every way of walking the list
+// (next and previous, jumping to an index, the upcoming listing, the Connect
+// state, shuffle, prefetch) sees the same tracks, with nothing to check at play
+// time. Tracks keep their index in the context. If the context would be left
+// with nothing to play, it is used unfiltered; see pagedList.fetchNextPage.
+func WithExcluded(uris map[string]struct{}) Option {
+	return func(tl *List) {
+		if len(uris) == 0 {
+			return
+		}
+
+		tl.tracks.keep = func(track *connectpb.ContextTrack) bool {
+			if len(track.Uri) == 0 && len(track.Gid) == 0 {
+				return true
+			}
+			_, excluded := uris[tl.uriOf(track)]
+			return !excluded
+		}
+	}
+}
+
+func NewTrackListFromContext(ctx context.Context, log_ librespot.Logger, sp *spclient.Spclient, spotCtx *connectpb.Context, opts ...Option) (_ *List, err error) {
 	resolver, err := spclient.NewContextResolver(ctx, log_, sp, spotCtx)
 	if err != nil {
 		return nil, fmt.Errorf("failed initializing context resolver: %w", err)
 	}
 
-	return newTrackList(log_, resolver), nil
+	return newTrackList(log_, resolver, opts...), nil
 }
 
-func newTrackList(log_ librespot.Logger, resolver ContextResolver) *List {
+func newTrackList(log_ librespot.Logger, resolver ContextResolver, opts ...Option) *List {
 	tl := &List{ctx: resolver}
 
 	tl.log = log_.WithField("uri", tl.ctx.Uri())
 	tl.log.Debugf("resolved context of %s", tl.ctx.Type())
 
 	tl.tracks = newPagedList[*connectpb.ContextTrack](tl.log, tl.ctx)
+	for _, opt := range opts {
+		opt(tl)
+	}
 	return tl
 }
 

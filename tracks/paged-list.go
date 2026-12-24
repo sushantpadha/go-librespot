@@ -71,7 +71,32 @@ type pagedList[T any] struct {
 	pages librespot.PageResolver[T]
 	list  []pagedListItem[T]
 	pos   int
+
+	// nextPage is the page fetchNextPage asks for. It is a counter of its own
+	// because a filtered page can add nothing to the list, and the last item
+	// then no longer says which page comes next.
+	nextPage int
+
+	// keep, when set, decides which items of a page enter the list. Items keep
+	// the page and index they had in the page, so the list reports positions in
+	// the context rather than in the filtered list. See filterPages.
+	keep func(T) bool
+
+	// kept counts the items that passed keep, and held keeps those that did not
+	// for as long as none has: if the context ends with nothing kept, they are
+	// all it has to play.
+	kept int
+	held []pagedListItem[T]
+
+	// ended is set once filtering has cut the context short, so that asking
+	// for more does not fetch another run of pages.
+	ended bool
 }
+
+// maxFilteredPages bounds how many pages in a row may be dropped whole before
+// the filter gives up, so that a context that is endless and entirely filtered
+// out cannot be fetched for ever.
+const maxFilteredPages = 8
 
 func newPagedList[T any](log librespot.Logger, pages librespot.PageResolver[T]) *pagedList[T] {
 	return &pagedList[T]{log: log, pages: pages, list: nil, pos: -1}
@@ -183,32 +208,78 @@ func (l *pagedList[T]) unshuffle(rnd *rand.Rand) {
 }
 
 func (l *pagedList[T]) fetchNextPage(ctx context.Context) (int, error) {
-	var pageIdx int
-	if len(l.list) == 0 {
-		pageIdx = 0
-	} else {
-		curr := l.list[len(l.list)-1]
-		pageIdx = curr.pageIdx + 1
+	if l.ended {
+		return l.nextPage, io.EOF
 	}
 
-	items, err := l.pages.Page(ctx, pageIdx)
-	if err != nil {
-		return pageIdx, err
-	} else if len(items) == 0 {
-		return pageIdx, fmt.Errorf("loaded an empty page for %d", pageIdx)
-	}
+	for run := 1; ; run++ {
+		pageIdx := l.nextPage
+		items, err := l.pages.Page(ctx, pageIdx)
+		if err != nil {
+			if errors.Is(err, io.EOF) && l.keep != nil && l.kept == 0 && len(l.held) > 0 {
+				// The context ended and the filter dropped every item of it.
+				// That would leave nothing to play, so play it all.
+				l.log.Debugf("every item of the context was filtered out, using it unfiltered (%d items)", len(l.held))
+				return l.release(pageIdx - 1), nil
+			}
+			return pageIdx, err
+		} else if len(items) == 0 {
+			return pageIdx, fmt.Errorf("loaded an empty page for %d", pageIdx)
+		}
+		l.nextPage++
 
-	for trackIdx, item := range items {
-		l.list = append(l.list, pagedListItem[T]{item, pageIdx, trackIdx})
-	}
+		added := 0
+		for itemIdx, item := range items {
+			entry := pagedListItem[T]{item, pageIdx, itemIdx}
+			switch {
+			case l.keep == nil || l.keep(item):
+				l.list = append(l.list, entry)
+				l.kept++
+				added++
+			case l.kept == 0:
+				l.held = append(l.held, entry)
+			}
+		}
 
-	l.log.Tracef("fetched new page %d with %d items (list: %d)", pageIdx, len(items), len(l.list))
-	return pageIdx, nil
+		if added > 0 {
+			l.held = nil
+			l.log.Tracef("fetched new page %d with %d of %d items (list: %d)", pageIdx, added, len(items), len(l.list))
+			return pageIdx, nil
+		}
+
+		// Nothing of this page passed. Another page may; ask for it, but only so
+		// many times in a row.
+		l.log.Tracef("page %d was filtered out entirely", pageIdx)
+		if run >= maxFilteredPages {
+			if l.kept == 0 {
+				l.log.Debugf("%d pages in a row were filtered out, using the context unfiltered", run)
+				return l.release(pageIdx), nil
+			}
+
+			// The context goes on, but only with items already seen: end it
+			// here and let whatever follows pick something new.
+			l.ended = true
+			return pageIdx, io.EOF
+		}
+	}
+}
+
+// release puts back every item held, and stops filtering.
+func (l *pagedList[T]) release(pageIdx int) int {
+	l.list = append(l.list, l.held...)
+	l.kept += len(l.held)
+	l.held = nil
+	l.keep = nil
+	return pageIdx
 }
 
 func (l *pagedList[T]) clear() {
 	l.list = nil
 	l.pos = -1
+	l.nextPage = 0
+	l.kept = 0
+	l.held = nil
+	l.ended = false
 }
 
 func (l *pagedList[T]) len() int {

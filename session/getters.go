@@ -18,7 +18,13 @@ func (s *Session) StoredCredentials() []byte {
 	return s.ap.StoredCredentials()
 }
 
+// Spclient returns the session's spclient. A nil session, as a player that
+// never logged in (in tests) has, gets none: a context whose pages are all
+// inline resolves without one.
 func (s *Session) Spclient() *spclient.Spclient {
+	if s == nil {
+		return nil
+	}
 	return s.sp
 }
 
