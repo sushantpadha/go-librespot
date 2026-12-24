@@ -234,6 +234,17 @@ func (suite *RequestSuite) TestPlaylistMoveSendsASingleItemMove() {
 	suite.Equal(int32(1), op.GetMov().GetToIndex())
 }
 
+// Spotify counts to_index before the item leaves its place, so moving down
+// sends one more than the index the item should end up at.
+func (suite *RequestSuite) TestPlaylistMoveDownSendsToPlusOne() {
+	suite.Require().NoError(suite.spclient.PlaylistMove(suite.T().Context(), testPlaylistId(suite), "user", []byte{9}, 0, 3))
+
+	_, changes := suite.lastChange()
+	op := changes.GetDeltas()[0].GetOps()[0]
+	suite.Equal(int32(0), op.GetMov().GetFromIndex())
+	suite.Equal(int32(4), op.GetMov().GetToIndex())
+}
+
 func (suite *RequestSuite) TestPlaylistCreateSendsTheNameAndReadsTheUri() {
 	suite.handler = func(_ int, w http.ResponseWriter) {
 		body, _ := proto.Marshal(&playlist4pb.CreateListReply{Uri: proto.String("spotify:playlist:new")})
