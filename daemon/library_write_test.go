@@ -4,6 +4,8 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	extmetadatapb "github.com/devgianlu/go-librespot/proto/spotify/extendedmetadata"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -238,4 +240,37 @@ func TestResolveTracksOfAnEmptyPlaylist(t *testing.T) {
 	require.Empty(t, got.Tracks)
 	require.Zero(t, got.Total)
 	require.False(t, got.HasNext)
+}
+
+// A page is enriched in batched requests, in order, and a failed batch leaves
+// its tracks as they were.
+func TestEnrichResolvedTracksBatches(t *testing.T) {
+	var page []ApiResponseResolvedTrack
+	for i := range 250 {
+		uri := librespot.SpotifyIdFromGid(librespot.SpotifyIdTypeTrack, gid(byte(i))).Uri()
+		page = append(page, ApiResponseResolvedTrack{Uri: uri})
+	}
+	page[3].Name, page[3].Artists, page[3].Img = "kept", []string{"a"}, "img"
+
+	fetch, requests := recordingFetch(echoMetadata)
+	enrichResolvedTracks(t.Context(), sessionBrowser{}, fetch, page)
+
+	var sizes []int
+	for _, r := range requests() {
+		sizes = append(sizes, len(r))
+	}
+	require.Equal(t, []int{100, 100, 49}, sizes, "one request per 100 tracks, none for a complete one")
+	require.Equal(t, "kept", page[3].Name)
+	for i, tr := range page {
+		if i != 3 {
+			require.Equal(t, tr.Uri, tr.Name, "echoMetadata names a track by its uri")
+		}
+	}
+
+	failing := []ApiResponseResolvedTrack{{Uri: page[0].Uri, Name: "x"}}
+	enrichResolvedTracks(t.Context(), sessionBrowser{}, func(context.Context, *extmetadatapb.BatchedEntityRequest) (*extmetadatapb.BatchedExtensionResponse, error) {
+		return nil, errors.New("boom")
+	}, failing)
+	require.Equal(t, "x", failing[0].Name)
+	require.Empty(t, failing[0].Artists)
 }

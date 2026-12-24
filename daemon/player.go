@@ -1130,12 +1130,9 @@ func (b sessionBrowser) resolveTracks(ctx context.Context, data ApiRequestDataRe
 
 	resolvedTracks := make([]ApiResponseResolvedTrack, 0, end-offset)
 	for _, tr := range allTracks[offset:end] {
-		mapped := mapResolvedTrack(tr)
-		if mapped.Name == "" || len(mapped.Artists) == 0 || mapped.Img == "" {
-			enrichResolvedTrack(ctx, b, &mapped)
-		}
-		resolvedTracks = append(resolvedTracks, mapped)
+		resolvedTracks = append(resolvedTracks, mapResolvedTrack(tr))
 	}
+	enrichResolvedTracks(ctx, b, b.sp.ExtendedMetadata, resolvedTracks)
 
 	return &ApiResponseResolveTracks{
 		Uri:     data.Uri,
@@ -1172,17 +1169,62 @@ func mapResolvedTrack(track *connectpb.ProvidedTrack) ApiResponseResolvedTrack {
 	}
 }
 
-func enrichResolvedTrack(ctx context.Context, b sessionBrowser, track *ApiResponseResolvedTrack) {
-	spotID, err := librespot.SpotifyIdFromUri(track.Uri)
-	if err != nil || spotID.Type() != librespot.SpotifyIdTypeTrack {
-		return
+// enrichResolvedTracks fills what a page of tracks lacks from extended
+// metadata, in batched requests. A track whose metadata cannot be had keeps
+// what it has.
+func enrichResolvedTracks(ctx context.Context, b sessionBrowser, fetch func(context.Context, *extmetadatapb.BatchedEntityRequest) (*extmetadatapb.BatchedExtensionResponse, error), tracks []ApiResponseResolvedTrack) {
+	var need []int
+	for i, track := range tracks {
+		if track.Name != "" && len(track.Artists) > 0 && track.Img != "" {
+			continue
+		}
+		if id, err := librespot.SpotifyIdFromUri(track.Uri); err == nil && id.Type() == librespot.SpotifyIdTypeTrack {
+			need = append(need, i)
+		}
 	}
 
-	var trackMeta metadatapb.Track
-	if err := b.sp.ExtendedMetadataSimple(ctx, *spotID, extmetadatapb.ExtensionKind_TRACK_V4, &trackMeta); err != nil {
-		return
-	}
+	for len(need) > 0 {
+		chunk := need[:min(len(need), maxMetaBatch)]
+		need = need[len(chunk):]
 
+		req := &extmetadatapb.BatchedEntityRequest{}
+		byUri := make(map[string][]int, len(chunk))
+		for _, i := range chunk {
+			uri := tracks[i].Uri
+			if _, dup := byUri[uri]; !dup {
+				req.EntityRequest = append(req.EntityRequest, &extmetadatapb.EntityRequest{
+					EntityUri: uri,
+					Query:     []*extmetadatapb.ExtensionQuery{{ExtensionKind: extmetadatapb.ExtensionKind_TRACK_V4}},
+				})
+			}
+			byUri[uri] = append(byUri[uri], i)
+		}
+
+		resp, err := fetch(ctx, req)
+		if err != nil {
+			continue
+		}
+		for _, item := range resp.ExtendedMetadata {
+			if item.ExtensionKind != extmetadatapb.ExtensionKind_TRACK_V4 {
+				continue
+			}
+			for _, extData := range item.ExtensionData {
+				if extData.Header == nil || extData.Header.StatusCode != 200 || extData.ExtensionData == nil {
+					continue
+				}
+				var trackMeta metadatapb.Track
+				if err := extData.ExtensionData.UnmarshalTo(&trackMeta); err != nil {
+					continue
+				}
+				for _, i := range byUri[extData.EntityUri] {
+					applyTrackMeta(b, &tracks[i], &trackMeta)
+				}
+			}
+		}
+	}
+}
+
+func applyTrackMeta(b sessionBrowser, track *ApiResponseResolvedTrack, trackMeta *metadatapb.Track) {
 	if track.Name == "" {
 		track.Name = trackMeta.GetName()
 	}
