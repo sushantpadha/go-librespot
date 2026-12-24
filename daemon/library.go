@@ -307,11 +307,17 @@ func movePlaylistTrack(ctx context.Context, spc *spclient.Spclient, username, pl
 	})
 }
 
-// createPlaylist makes an empty private playlist and puts it at the top of the
-// user's rootlist, the rootlist change retried once on a revision conflict.
+// createPlaylist makes an empty private playlist, names it and puts it at the
+// top of the user's rootlist, the rootlist change retried once on a revision
+// conflict. Spotify ignores the name sent with the create, so it is set by a
+// rename before the playlist reaches the library. The create is never repeated.
 func createPlaylist(ctx context.Context, spc *spclient.Spclient, username, name string) (string, error) {
 	uri, err := spc.PlaylistCreate(ctx, username, name)
 	if err != nil {
+		return "", err
+	}
+
+	if err := renamePlaylist(ctx, spc, username, uri, name); err != nil {
 		return "", err
 	}
 

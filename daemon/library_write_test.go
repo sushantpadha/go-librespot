@@ -63,7 +63,7 @@ func (f *fakePlaylistService) handle(w http.ResponseWriter, r *http.Request) {
 		var req playlist4pb.ListUpdateRequest
 		_ = proto.Unmarshal(body, &req)
 		f.created = append(f.created, &req)
-		reply(&playlist4pb.CreateListReply{Uri: proto.String("spotify:playlist:created")})
+		reply(&playlist4pb.CreateListReply{Uri: proto.String(testPlaylistUri)})
 	case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/changes"):
 		var changes playlist4pb.ListChanges
 		_ = proto.Unmarshal(body, &changes)
@@ -169,16 +169,20 @@ func TestCreatePlaylistInsertsAtTopOfRootlist(t *testing.T) {
 
 	uri, err := createPlaylist(t.Context(), spc, "me", "Mix")
 	require.NoError(t, err)
-	require.Equal(t, "spotify:playlist:created", uri)
+	require.Equal(t, testPlaylistUri, uri)
 
 	require.Len(t, fake.created, 1)
 	require.Equal(t, "Mix", fake.created[0].GetAttributes().GetName())
-	require.Len(t, fake.changes, 1)
-	require.Equal(t, testRootlistPath+"/changes", fake.changes[0].path)
-	op := fake.op(0)
+	// Spotify ignores the name on create, so a rename sets it, ahead of the
+	// rootlist add.
+	require.Len(t, fake.changes, 2)
+	require.Equal(t, testPlaylistPath+"/changes", fake.changes[0].path)
+	require.Equal(t, "Mix", fake.op(0).GetUpdateListAttributes().GetNewAttributes().GetValues().GetName())
+	require.Equal(t, testRootlistPath+"/changes", fake.changes[1].path)
+	op := fake.op(1)
 	require.Equal(t, playlist4pb.Op_ADD, op.GetKind())
 	require.True(t, op.GetAdd().GetAddFirst())
-	require.Equal(t, "spotify:playlist:created", op.GetAdd().GetItems()[0].GetUri())
+	require.Equal(t, testPlaylistUri, op.GetAdd().GetItems()[0].GetUri())
 }
 
 func TestCreatePlaylistRetriesTheRootlistChangeOnce(t *testing.T) {
@@ -188,7 +192,19 @@ func TestCreatePlaylistRetriesTheRootlistChangeOnce(t *testing.T) {
 	_, err := createPlaylist(t.Context(), spc, "me", "Mix")
 	require.NoError(t, err)
 	require.Len(t, fake.created, 1, "the playlist itself is made once")
-	require.Len(t, fake.changes, 2)
+	require.Len(t, fake.changes, 3)
+}
+
+func TestCreatePlaylistStopsWhenTheRenameFails(t *testing.T) {
+	fake, spc := newFakePlaylistService(t)
+	fake.conflicts = 2
+
+	_, err := createPlaylist(t.Context(), spc, "me", "Mix")
+	require.ErrorIs(t, err, spclient.ErrPlaylistConflict)
+	require.Len(t, fake.created, 1, "the create is not repeated")
+	for _, c := range fake.changes {
+		require.Equal(t, testPlaylistPath+"/changes", c.path, "nothing reaches the rootlist")
+	}
 }
 
 func TestRemovePlaylistFromLibrary(t *testing.T) {
