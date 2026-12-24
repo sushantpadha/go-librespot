@@ -42,6 +42,9 @@ type List struct {
 	shuffleKeep int
 	tracks      *pagedList[*connectpb.ContextTrack]
 
+	// excluded is the set WithExcluded was given.
+	excluded map[string]struct{}
+
 	playingQueue bool
 	queue        []*connectpb.ContextTrack
 }
@@ -65,6 +68,8 @@ func WithExcluded(uris map[string]struct{}) Option {
 			return
 		}
 
+		tl.excluded = uris
+		tl.tracks.filtering.Store(true)
 		tl.tracks.keep = func(track *connectpb.ContextTrack) bool {
 			if len(track.Uri) == 0 && len(track.Gid) == 0 {
 				return true
@@ -73,6 +78,16 @@ func WithExcluded(uris map[string]struct{}) Option {
 			return !excluded
 		}
 	}
+}
+
+// Excluded returns the set the list is filtering with, or nil if it has none or
+// has fallen back to unfiltered. It may be called while a walk of the list runs.
+// The set must not be changed.
+func (tl *List) Excluded() map[string]struct{} {
+	if !tl.tracks.filtering.Load() {
+		return nil
+	}
+	return tl.excluded
 }
 
 func NewTrackListFromContext(ctx context.Context, log_ librespot.Logger, sp *spclient.Spclient, spotCtx *connectpb.Context, opts ...Option) (_ *List, err error) {
@@ -652,10 +667,10 @@ func (tl *List) ToggleShuffle(ctx context.Context, shuffle bool) error {
 			// stranded at pos -1, and the next access would panic. On failure we
 			// roll back to the previous (valid) state and report the error, so the
 			// shuffle toggle simply does not take effect.
-			savedList, savedPos := tl.tracks.list, tl.tracks.pos
+			saved := tl.tracks.save()
 			tl.tracks.clear()
 			if err := tl.Seek(ctx, ContextTrackComparator(tl.ctx.Type(), currentTrack)); err != nil {
-				tl.tracks.list, tl.tracks.pos = savedList, savedPos
+				tl.tracks.restore(saved)
 				return fmt.Errorf("failed seeking to current track: %w", err)
 			}
 

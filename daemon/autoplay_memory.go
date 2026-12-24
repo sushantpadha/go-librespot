@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"slices"
+
 	librespot "github.com/devgianlu/go-librespot"
 )
 
@@ -40,7 +42,9 @@ func (m *autoplayMemory) clear() {
 }
 
 // note remembers a song that has started. It does nothing while autoplay is
-// not running.
+// not running. A song already remembered, under any of its uris, moves to the
+// newest position with the uris of both instead of being added again, so that
+// a song repeated or reloaded does not push the history out.
 func (m *autoplayMemory) note(uris []string) {
 	if !m.active || len(uris) == 0 || uris[0] == "" {
 		return
@@ -50,18 +54,45 @@ func (m *autoplayMemory) note(uris []string) {
 		m.counts = map[string]int{}
 	}
 
+	// counts says at once whether the song is there at all; only then is the
+	// list searched, newest first, which is where a repeat is.
+	if m.counts[uris[0]] > 0 {
+		for i := len(m.songs) - 1; i >= 0; i-- {
+			if !slices.Contains(m.songs[i], uris[0]) {
+				continue
+			}
+
+			old := m.songs[i]
+			m.forget(old)
+			m.songs = slices.Delete(m.songs, i, i+1)
+			uris = slices.Clone(uris)
+			for _, uri := range old {
+				if !slices.Contains(uris, uri) {
+					uris = append(uris, uri)
+				}
+			}
+			break
+		}
+	}
+
 	m.songs = append(m.songs, uris)
 	for _, uri := range uris {
 		m.counts[uri]++
 	}
 
 	if len(m.songs) > maxAutoplayMemory {
-		for _, uri := range m.songs[0] {
-			if m.counts[uri]--; m.counts[uri] <= 0 {
-				delete(m.counts, uri)
-			}
+		m.forget(m.songs[0])
+		m.songs[0] = nil
+		m.songs = m.songs[1:]
+	}
+}
+
+// forget takes the uris of one song out of counts.
+func (m *autoplayMemory) forget(uris []string) {
+	for _, uri := range uris {
+		if m.counts[uri]--; m.counts[uri] <= 0 {
+			delete(m.counts, uri)
 		}
-		m.songs = append(m.songs[:0:0], m.songs[1:]...)
 	}
 }
 

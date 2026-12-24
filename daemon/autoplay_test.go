@@ -155,6 +155,8 @@ func TestUserStartedContextEndsTheMemory(t *testing.T) {
 	play(p, songs(1, 5)...)
 
 	p.loadContext(stationOf("spotify:playlist:37i9dQZF1DX8vwRmUsEIMT", songs(1, 5)), nil, false, false, func(error) {})
+	require.True(t, p.state.autoplay.active, "until the context has resolved, the old one still plays")
+	runQueuedJob(t, p)
 	require.False(t, p.state.autoplay.active)
 	require.Empty(t, p.state.autoplay.played())
 	p.loader.queue = nil
@@ -194,6 +196,7 @@ func TestTransferEndsTheMemoryUnlessItContinuesPlayback(t *testing.T) {
 			play(p, songs(1, 5)...)
 
 			p.transferContext(transfer(), "other", false, continuation)
+			runQueuedJob(t, p)
 
 			require.Equal(t, continuation, p.state.autoplay.active)
 		})
@@ -311,7 +314,7 @@ func TestAutoplaySeedPrefersWhatAutoplayPlayed(t *testing.T) {
 	for ok := list.GoStart(t.Context()); ok; ok = list.GoNext(t.Context()) {
 	}
 
-	require.Equal(t, songs(1, 5), autoplaySeed([]string{"a"}, list), "short of a seed, the list that ran out is it")
+	require.Equal(t, append(songs(1, 5), "a"), autoplaySeed([]string{"a"}, list), "short of a seed, the list tops it up")
 
 	var recent []string
 	for i := range maxAutoplaySeedTracks {
@@ -349,4 +352,153 @@ func TestStartedTracksAreRememberedWithTheirRelinkedUris(t *testing.T) {
 	// A station naming it by the other uri leaves it out.
 	startStation(t, p, stationOf(stationUri, []string{trackUri(9), trackUri(20)}))
 	require.Equal(t, []string{trackUri(20)}, playing(p))
+}
+
+// A continuation transfer (a Jam participant adding a song) rebuilds the list
+// with what the station was loaded with: neither without the exclusions, nor
+// with the memory as it is now, which holds the station's own songs.
+func TestContinuationKeepsTheExclusionsOfTheStation(t *testing.T) {
+	p := newStationPlayer(t)
+	startStation(t, p, stationOf(stationUri, songs(1, 5)))
+	play(p, songs(1, 5)...)
+	startStation(t, p, stationOf(stationUri, songs(4, 9)))
+	play(p, songs(6, 7)...)
+
+	p.transferContext(continuationOf(stationOf(stationUri, songs(4, 9)), 7), "other", false, true)
+	runQueuedJob(t, p)
+
+	require.Equal(t, []string{trackUri(6)}, trackUris(p.state.player.PrevTracks))
+	require.Equal(t, songs(8, 9), trackUris(p.state.player.NextTracks))
+	require.Equal(t, trackUri(7), p.state.player.Track.GetUri())
+}
+
+func TestContinuationOfAStationThatFellBackStaysUnfiltered(t *testing.T) {
+	p := newStationPlayer(t)
+	startStation(t, p, stationOf(stationUri, songs(1, 5)))
+	play(p, songs(1, 5)...)
+	startStation(t, p, stationOf(stationUri, songs(1, 5)))
+	require.Equal(t, songs(1, 5), playing(p))
+
+	p.transferContext(continuationOf(stationOf(stationUri, songs(1, 5)), 3), "other", false, true)
+	runQueuedJob(t, p)
+
+	require.Equal(t, songs(1, 2), trackUris(p.state.player.PrevTracks))
+	require.Equal(t, songs(4, 5), trackUris(p.state.player.NextTracks))
+}
+
+func continuationOf(spotCtx *connectpb.Context, current byte) *connectpb.TransferState {
+	return &connectpb.TransferState{
+		CurrentSession: &connectpb.Session{Context: spotCtx},
+		Playback:       &connectpb.Playback{CurrentTrack: &connectpb.ContextTrack{Uri: trackUri(current)}},
+		Queue:          &connectpb.Queue{},
+		Options:        &connectpb.ContextPlayerOptions{},
+	}
+}
+
+func TestMemoryMovesARepeatedSongToTheNewestPosition(t *testing.T) {
+	var m autoplayMemory
+	m.begin()
+	for _, uri := range []string{"a", "b", "c", "b", "b", "b"} {
+		m.note([]string{uri})
+	}
+
+	require.Equal(t, []string{"a", "c", "b"}, m.recent(10))
+	require.Len(t, m.songs, 3)
+}
+
+func TestRepeatingOneSongDoesNotPushOutTheHistory(t *testing.T) {
+	var m autoplayMemory
+	m.begin()
+	for i := range maxAutoplayMemory {
+		m.note([]string{fmt.Sprintf("spotify:track:%d", i)})
+	}
+	for range 50 {
+		m.note([]string{"spotify:track:500", "spotify:track:500-relinked"})
+	}
+
+	played := m.played()
+	require.Contains(t, played, "spotify:track:0")
+	require.Contains(t, played, "spotify:track:500-relinked")
+	require.Len(t, m.songs, maxAutoplayMemory)
+	require.Equal(t, "spotify:track:500", m.recent(1)[0])
+}
+
+func BenchmarkNoteAtCapacity(b *testing.B) {
+	var m autoplayMemory
+	m.begin()
+	for i := range maxAutoplayMemory {
+		m.note([]string{fmt.Sprintf("spotify:track:%d", i)})
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		m.note([]string{fmt.Sprintf("spotify:track:%d", maxAutoplayMemory+i)})
+	}
+}
+
+// A load that fails leaves the memory, and the station that plays on, as they
+// were; so does one that a newer load has replaced.
+func TestFailedLoadLeavesTheMemoryAlone(t *testing.T) {
+	for name, load := range map[string]func(p *AppPlayer){
+		"station": func(p *AppPlayer) {
+			p.loadContextAs(stationOf("spotify:bogus:x"), func(*connectpb.ContextTrack) bool { return true }, false, false, true, func(error) {})
+		},
+		"user": func(p *AppPlayer) {
+			p.loadContext(stationOf("spotify:bogus:x"), nil, false, false, func(error) {})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newStationPlayer(t)
+			startStation(t, p, stationOf(stationUri, songs(1, 5)))
+			play(p, songs(1, 3)...)
+
+			load(p)
+			runQueuedJob(t, p)
+
+			require.True(t, p.state.autoplay.active)
+			require.Equal(t, map[string]struct{}{trackUri(1): {}, trackUri(2): {}, trackUri(3): {}}, p.state.autoplay.played())
+		})
+	}
+}
+
+func TestSupersededLoadLeavesTheMemoryAlone(t *testing.T) {
+	p := newStationPlayer(t)
+	startStation(t, p, stationOf(stationUri, songs(1, 5)))
+	play(p, songs(1, 3)...)
+
+	p.loadContext(stationOf("spotify:playlist:37i9dQZF1DX8vwRmUsEIMT", songs(1, 5)), nil, false, false, func(error) {})
+	p.loadGen++
+	runQueuedJob(t, p)
+
+	require.True(t, p.state.autoplay.active)
+	require.Len(t, p.state.autoplay.played(), 3)
+}
+
+func TestAutoplaySeedTopsUpAFilteredListFromTheMemory(t *testing.T) {
+	list, err := tracks.NewTrackListFromContext(t.Context(), &librespot.NullLogger{}, nil, stationOf(stationUri, songs(5, 6)))
+	require.NoError(t, err)
+	for ok := list.GoStart(t.Context()); ok; ok = list.GoNext(t.Context()) {
+	}
+
+	recent := []string{trackUri(1), trackUri(5), trackUri(2)}
+	require.Equal(t, []string{trackUri(6), trackUri(1), trackUri(5), trackUri(2)}, autoplaySeed(recent, list), "distinct, newest last")
+
+	var many []string
+	for i := range maxAutoplaySeedTracks - 1 {
+		many = append(many, fmt.Sprintf("spotify:track:r%d", i))
+	}
+	seed := autoplaySeed(many, list)
+	require.Len(t, seed, maxAutoplaySeedTracks)
+	require.Equal(t, many, seed[1:], "the newest 50: the memory, then what the list adds")
+}
+
+// A station that fails to load does not start the memory under a context the
+// user chose, which goes on playing.
+func TestFailedStationDoesNotBeginTheMemory(t *testing.T) {
+	p := newStationPlayer(t)
+
+	p.loadContextAs(stationOf("spotify:bogus:x"), func(*connectpb.ContextTrack) bool { return true }, false, false, true, func(error) {})
+	require.False(t, p.state.autoplay.active)
+	runQueuedJob(t, p)
+
+	require.False(t, p.state.autoplay.active)
 }

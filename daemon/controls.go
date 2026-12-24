@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -330,16 +331,15 @@ func (p *AppPlayer) loadContext(spotCtx *connectpb.Context, skipTo skipToFunc, p
 
 // loadContextAs is loadContext, for a context that is an autoplay station or
 // not. Whatever the user starts ends autoplay's memory of what it has played; a
-// station carries on from it, and leaves out of its list what it holds.
+// station carries on from it, and leaves out of its list what it holds. The
+// memory changes when the new list is installed, so a load that fails or is
+// replaced leaves the old context playing with its memory.
 func (p *AppPlayer) loadContextAs(spotCtx *connectpb.Context, skipTo skipToFunc, paused, drop, autoplay bool, then func(error)) {
 	var listOpts []tracks.Option
 	if autoplay {
 		// A copy for the loader lane, taken before this station's own songs
 		// are added to the memory: they must not leave their own station.
 		listOpts = append(listOpts, tracks.WithExcluded(p.state.autoplay.played()))
-		p.state.autoplay.begin()
-	} else {
-		p.state.autoplay.clear()
 	}
 
 	p.state.setPaused(paused)
@@ -409,6 +409,12 @@ func (p *AppPlayer) loadContextAs(spotCtx *connectpb.Context, skipTo skipToFunc,
 
 			return loaderResult{
 				commit: func(p *AppPlayer, err error) {
+					if autoplay {
+						p.state.autoplay.begin()
+					} else {
+						p.state.autoplay.clear()
+					}
+
 					p.state.tracks = list
 					p.state.player.ContextMetadata = contextMetadata(spotCtx.Metadata, snap.Metadata)
 					p.publishSnapshot(snap)
@@ -442,10 +448,17 @@ func (p *AppPlayer) transferContext(transferState *connectpb.TransferState, sent
 	queue := transferState.Queue
 	stream := p.primaryStream
 
-	// A transfer is the user starting something, except for a continuation,
-	// which only brings this device's list up to date with what plays.
-	if !continuation {
-		p.state.autoplay.clear()
+	// A continuation only brings this device's list up to date with what
+	// plays, so a station is rebuilt with what it was loaded with: not
+	// without, which would bring back the songs played, and not with the
+	// memory as it is, which holds the station's own songs. A list that has
+	// fallen back to unfiltered has no exclusions. Read here: the list belongs
+	// to the loader lane while a walk runs.
+	var listOpts []tracks.Option
+	if continuation && p.state.tracks != nil && p.state.player.ContextUri == spotCtx.Uri {
+		if excluded := p.state.tracks.Excluded(); excluded != nil {
+			listOpts = append(listOpts, tracks.WithExcluded(excluded))
+		}
 	}
 
 	p.loadGen++
@@ -470,7 +483,7 @@ func (p *AppPlayer) transferContext(transferState *connectpb.TransferState, sent
 		run: func(ctx context.Context) loaderResult {
 			played := spotCtx
 			var refusal error
-			list, err := p.trackListFromContext(ctx, spotCtx)
+			list, err := p.trackListFromContext(ctx, spotCtx, listOpts...)
 			if err != nil {
 				// A context the backend refuses still came with the track that
 				// was playing in it, so that much can be played. A Jam's list is
@@ -532,6 +545,11 @@ func (p *AppPlayer) transferContext(transferState *connectpb.TransferState, sent
 				commit: func(p *AppPlayer, err error) {
 					if err != nil {
 						return
+					}
+
+					// A transfer is the user starting something.
+					if !continuation {
+						p.state.autoplay.clear()
 					}
 
 					// The stream can only have been replaced by a load, which would
@@ -1551,7 +1569,7 @@ func (p *AppPlayer) advanceNext(forceNext, drop bool, delay time.Duration, then 
 
 	// While autoplay runs, what it has played is the better seed: it reaches
 	// back over earlier stations, where a station's own list is only its own
-	// songs. Read here on the loop; the walk below runs on the loader lane.
+	// The list tops it up when it holds fewer than a seed.
 	// With fewer songs than a seed holds, the station's list is as good.
 	recent := p.state.autoplay.recent(maxAutoplaySeedTracks)
 
@@ -1588,19 +1606,29 @@ func (p *AppPlayer) advanceNext(forceNext, drop bool, delay time.Duration, then 
 		})
 }
 
-// autoplaySeed picks the songs that seed the next station, newest last. recent
-// is what autoplay has played so far, which reaches back over earlier stations
-// where a station's own list is only its own songs; with fewer than a seed
-// holds, the list that ran out is as good.
+// autoplaySeed picks the songs that seed the next station: the newest
+// maxAutoplaySeedTracks distinct ones, newest last. recent is what autoplay has
+// played so far, which reaches back over earlier stations; the list that ran
+// out comes before it, and adds what the memory lacks, since filtering can
+// leave a station's own list very short.
 func autoplaySeed(recent []string, list *tracks.List) []string {
-	if len(recent) >= maxAutoplaySeedTracks {
-		return recent
-	}
-
-	var seed []string
+	var all []string
 	for _, track := range list.AllTracks(maxAutoplaySeedTracks) {
-		seed = append(seed, track.Uri)
+		all = append(all, track.Uri)
 	}
+	all = append(all, recent...)
+
+	// A song seen twice stays where it came last.
+	seen := make(map[string]struct{}, len(all))
+	var seed []string
+	for i := len(all) - 1; i >= 0 && len(seed) < maxAutoplaySeedTracks; i-- {
+		if _, dup := seen[all[i]]; dup {
+			continue
+		}
+		seen[all[i]] = struct{}{}
+		seed = append(seed, all[i])
+	}
+	slices.Reverse(seed)
 	return seed
 }
 

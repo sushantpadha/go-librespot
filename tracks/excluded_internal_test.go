@@ -4,6 +4,7 @@ package tracks
 
 import (
 	"context"
+	"errors"
 	"io"
 	"testing"
 
@@ -179,4 +180,119 @@ func TestEndlessContextExcludedAfterSomethingKeptEndsAtTheBound(t *testing.T) {
 	require.Equal(t, calls+maxFilteredPages, pageCalls(resolver))
 	require.False(t, list.GoNext(ctx))
 	require.Equal(t, calls+maxFilteredPages, pageCalls(resolver), "no second run of pages")
+}
+
+// flakyStation serves pages of three tracks, except that the second request
+// for page failAt fails.
+func flakyStation(t *testing.T, failAt, pages int, exclude map[string]struct{}) *List {
+	t.Helper()
+
+	resolver := NewMockContextResolver(t)
+	resolver.EXPECT().Type().Return(librespot.SpotifyIdTypeTrack).Maybe()
+	resolver.EXPECT().Uri().Return(stationUri).Maybe()
+	seen := map[int]int{}
+	resolver.EXPECT().Page(mock.Anything, mock.Anything).
+		RunAndReturn(func(_ context.Context, idx int) ([]*connectpb.ContextTrack, error) {
+			seen[idx]++
+			if idx == failAt && seen[idx] == 2 {
+				return nil, errors.New("network down")
+			}
+			if idx >= pages {
+				return nil, io.EOF
+			}
+			return pageOf(idx*3, 3), nil
+		}).Maybe()
+	return newTrackList(&librespot.NullLogger{}, resolver, WithExcluded(exclude))
+}
+
+// A failed un-shuffle by refetching rolls back everything the list pages with,
+// not only the items and the position: the pages already in the list must not
+// be fetched again, and the filter must go on.
+func TestFailedUnshuffleRefetchRestoresThePagedList(t *testing.T) {
+	list := flakyStation(t, 1, 3, map[string]struct{}{trackUri(1): {}})
+	ctx := context.Background()
+	require.True(t, list.GoStart(ctx))
+	for i := 0; i < 3; i++ {
+		require.True(t, list.GoNext(ctx))
+	}
+	require.Equal(t, trackUri(4), list.CurrentTrack().Uri)
+
+	list.shuffled = true
+	require.Error(t, list.ToggleShuffle(ctx, false))
+	require.True(t, list.shuffled)
+	require.Equal(t, trackUri(4), list.CurrentTrack().Uri)
+
+	var rest []string
+	for list.GoNext(ctx) {
+		rest = append(rest, list.CurrentTrack().Uri)
+	}
+	require.Equal(t, []string{trackUri(5), trackUri(6), trackUri(7), trackUri(8)}, rest)
+}
+
+// A deliberate refetch of a list that had fallen back to unfiltered does not
+// filter midway.
+func TestRefetchOfAnUnfilteredFallbackStaysUnfiltered(t *testing.T) {
+	list, _ := stationOf(t, excluding(0, 6), pageOf(0, 3), pageOf(3, 3))
+	ctx := context.Background()
+	want := playOrder(t, list)
+	require.Len(t, want, 6)
+
+	list.shuffled = true
+	require.NoError(t, list.ToggleShuffle(ctx, false))
+	require.Equal(t, want, playOrder(t, list))
+}
+
+// Page 0 is entirely filtered out and the next page fails: what was held is
+// all there is to play.
+func TestHeldItemsAreReleasedWhenTheNextPageFails(t *testing.T) {
+	resolver := NewMockContextResolver(t)
+	resolver.EXPECT().Type().Return(librespot.SpotifyIdTypeTrack).Maybe()
+	resolver.EXPECT().Uri().Return(stationUri).Maybe()
+	resolver.EXPECT().Page(mock.Anything, 0).Return(pageOf(0, 3), nil)
+	resolver.EXPECT().Page(mock.Anything, 1).Return(nil, errors.New("timeout")).Once()
+	resolver.EXPECT().Page(mock.Anything, 1).Return(pageOf(3, 3), nil)
+	resolver.EXPECT().Page(mock.Anything, 2).Return(nil, io.EOF)
+	list := newTrackList(&librespot.NullLogger{}, resolver, WithExcluded(excluding(0, 3)))
+	ctx := context.Background()
+
+	require.True(t, list.GoStart(ctx))
+	require.Equal(t, trackUri(0), list.CurrentTrack().Uri)
+
+	// Page 1 is asked for again once the list has run to its end.
+	var rest []string
+	for list.GoNext(ctx) {
+		rest = append(rest, list.CurrentTrack().Uri)
+	}
+	require.Equal(t, []string{trackUri(1), trackUri(2), trackUri(3), trackUri(4), trackUri(5)}, rest)
+}
+
+func TestHeldItemsAreReleasedWhenTheNextPageIsEmpty(t *testing.T) {
+	resolver := NewMockContextResolver(t)
+	resolver.EXPECT().Type().Return(librespot.SpotifyIdTypeTrack).Maybe()
+	resolver.EXPECT().Uri().Return(stationUri).Maybe()
+	resolver.EXPECT().Page(mock.Anything, 0).Return(pageOf(0, 3), nil)
+	resolver.EXPECT().Page(mock.Anything, 1).Return(nil, nil)
+	list := newTrackList(&librespot.NullLogger{}, resolver, WithExcluded(excluding(0, 3)))
+
+	require.True(t, list.GoStart(context.Background()))
+	require.Equal(t, trackUri(0), list.CurrentTrack().Uri)
+}
+
+// A cancelled context says nothing about the station, so nothing is released.
+func TestHeldItemsAreKeptWhenTheContextIsCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	resolver := NewMockContextResolver(t)
+	resolver.EXPECT().Type().Return(librespot.SpotifyIdTypeTrack).Maybe()
+	resolver.EXPECT().Uri().Return(stationUri).Maybe()
+	resolver.EXPECT().Page(mock.Anything, 0).Return(pageOf(0, 3), nil)
+	resolver.EXPECT().Page(mock.Anything, 1).RunAndReturn(func(context.Context, int) ([]*connectpb.ContextTrack, error) {
+		cancel()
+		return nil, context.Canceled
+	})
+	list := newTrackList(&librespot.NullLogger{}, resolver, WithExcluded(excluding(0, 3)))
+
+	require.False(t, list.GoStart(ctx))
+	require.Equal(t, 0, list.tracks.len())
+	require.Len(t, list.tracks.held, 3)
+	require.NotNil(t, list.tracks.keep)
 }

@@ -69,7 +69,7 @@ type AppPlayer struct {
 	// resolveTrackList builds the track list for a transferred context. Nil
 	// means the real one, over the session's spclient: tests stand in for the
 	// network here.
-	resolveTrackList func(ctx context.Context, spotCtx *connectpb.Context) (*tracks.List, error)
+	resolveTrackList func(ctx context.Context, spotCtx *connectpb.Context, opts ...tracks.Option) (*tracks.List, error)
 
 	// loadGen stamps track and context work, prefetchGen what is fetched ahead
 	// for the transition after it. They are separate because a queue edit or
@@ -360,12 +360,12 @@ func trackOnlyContext(track *connectpb.ContextTrack) *connectpb.Context {
 
 // trackListFromContext resolves a context into the track list that plays it.
 // Called from the loader lane.
-func (p *AppPlayer) trackListFromContext(ctx context.Context, spotCtx *connectpb.Context) (*tracks.List, error) {
+func (p *AppPlayer) trackListFromContext(ctx context.Context, spotCtx *connectpb.Context, opts ...tracks.Option) (*tracks.List, error) {
 	if p.resolveTrackList != nil {
-		return p.resolveTrackList(ctx, spotCtx)
+		return p.resolveTrackList(ctx, spotCtx, opts...)
 	}
 
-	return tracks.NewTrackListFromContext(ctx, p.app.log, p.sess.Spclient(), spotCtx)
+	return tracks.NewTrackListFromContext(ctx, p.app.log, p.sess.Spclient(), spotCtx, opts...)
 }
 
 // applyTransferSession takes over what a transfer says about the session it

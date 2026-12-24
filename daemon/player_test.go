@@ -110,15 +110,15 @@ func logoutRequested(p *AppPlayer) bool {
 
 // failResolve stands in for a resolve that fails for a reason other than the
 // backend refusing the context, such as the network.
-func failResolve(context.Context, *connectpb.Context) (*tracks.List, error) {
+func failResolve(context.Context, *connectpb.Context, ...tracks.Option) (*tracks.List, error) {
 	return nil, errors.New("connection reset")
 }
 
 // resolveWith stands in for resolving a transferred context: refused names the
 // context uris the backend answers with the given status, and anything else
 // resolves to whatever tracks its pages already hold.
-func resolveWith(status int, refused ...string) func(context.Context, *connectpb.Context) (*tracks.List, error) {
-	return func(ctx context.Context, spotCtx *connectpb.Context) (*tracks.List, error) {
+func resolveWith(status int, refused ...string) func(context.Context, *connectpb.Context, ...tracks.Option) (*tracks.List, error) {
+	return func(ctx context.Context, spotCtx *connectpb.Context, opts ...tracks.Option) (*tracks.List, error) {
 		for _, uri := range refused {
 			if spotCtx.Uri == uri {
 				return nil, fmt.Errorf("failed initializing context resolver: %w",
@@ -131,7 +131,7 @@ func resolveWith(status int, refused ...string) func(context.Context, *connectpb
 
 		// With its tracks already in hand the resolver never reaches for the
 		// spclient, so there is none.
-		return tracks.NewTrackListFromContext(ctx, &librespot.NullLogger{}, nil, spotCtx)
+		return tracks.NewTrackListFromContext(ctx, &librespot.NullLogger{}, nil, spotCtx, opts...)
 	}
 }
 

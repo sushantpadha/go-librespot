@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync/atomic"
 
 	librespot "github.com/devgianlu/go-librespot"
 	"golang.org/x/exp/rand"
@@ -81,6 +82,10 @@ type pagedList[T any] struct {
 	// the page and index they had in the page, so the list reports positions in
 	// the context rather than in the filtered list. See filterPages.
 	keep func(T) bool
+
+	// filtering is whether keep is set, readable from another goroutine while
+	// a walk runs: release turns it off.
+	filtering atomic.Bool
 
 	// kept counts the items that passed keep, and held keeps those that did not
 	// for as long as none has: if the context ends with nothing kept, they are
@@ -215,16 +220,19 @@ func (l *pagedList[T]) fetchNextPage(ctx context.Context) (int, error) {
 	for run := 1; ; run++ {
 		pageIdx := l.nextPage
 		items, err := l.pages.Page(ctx, pageIdx)
+		if err == nil && len(items) == 0 {
+			err = fmt.Errorf("loaded an empty page for %d", pageIdx)
+		}
 		if err != nil {
-			if errors.Is(err, io.EOF) && l.keep != nil && l.kept == 0 && len(l.held) > 0 {
-				// The context ended and the filter dropped every item of it.
-				// That would leave nothing to play, so play it all.
-				l.log.Debugf("every item of the context was filtered out, using it unfiltered (%d items)", len(l.held))
+			// The context ended, or its next page cannot be had, and the filter
+			// dropped every item so far. That would leave nothing to play, so
+			// play what was held. A cancelled walk says nothing about the
+			// context, so it keeps them for the next one.
+			if l.keep != nil && l.kept == 0 && len(l.held) > 0 && !errors.Is(ctx.Err(), context.Canceled) {
+				l.log.Debugf("every item loaded was filtered out and page %d failed (%v), using them unfiltered (%d items)", pageIdx, err, len(l.held))
 				return l.release(pageIdx - 1), nil
 			}
 			return pageIdx, err
-		} else if len(items) == 0 {
-			return pageIdx, fmt.Errorf("loaded an empty page for %d", pageIdx)
 		}
 		l.nextPage++
 
@@ -270,9 +278,36 @@ func (l *pagedList[T]) release(pageIdx int) int {
 	l.kept += len(l.held)
 	l.held = nil
 	l.keep = nil
+	l.filtering.Store(false)
 	return pageIdx
 }
 
+// pagedListState is everything a pagedList changes as it pages and is cleared,
+// so that an attempt that clears and refetches it can be rolled back whole.
+type pagedListState[T any] struct {
+	list     []pagedListItem[T]
+	pos      int
+	nextPage int
+	keep     func(T) bool
+	kept     int
+	held     []pagedListItem[T]
+	ended    bool
+}
+
+// save returns the state to put back with restore. clear and fetchNextPage
+// replace the slices rather than writing into them, so nothing is copied.
+func (l *pagedList[T]) save() pagedListState[T] {
+	return pagedListState[T]{l.list, l.pos, l.nextPage, l.keep, l.kept, l.held, l.ended}
+}
+
+func (l *pagedList[T]) restore(s pagedListState[T]) {
+	l.list, l.pos, l.nextPage, l.keep, l.kept, l.held, l.ended = s.list, s.pos, s.nextPage, s.keep, s.kept, s.held, s.ended
+	l.filtering.Store(s.keep != nil)
+}
+
+// clear empties the list to be fetched again from page 0. The filter stays as
+// it is: a list that had fallen back to unfiltered is refetched unfiltered, so
+// that its contents do not change midway.
 func (l *pagedList[T]) clear() {
 	l.list = nil
 	l.pos = -1
