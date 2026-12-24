@@ -33,3 +33,22 @@ func TestSkipDelay(t *testing.T) {
 		})
 	}
 }
+
+// A station that has run out is followed by another one, seeded with what it
+// played, rather than ending autoplay for good.
+func TestAdvanceToAutoplaysAfterAStation(t *testing.T) {
+	p := newTestAppPlayer(t)
+	p.app.cfg = &Config{}
+	p.state.player.ContextUri = "spotify:station:playlist:abc"
+
+	p.advanceTo(false, []string{"spotify:track:one"}, false, 0, func(bool, error) {})
+
+	require.Len(t, p.loader.queue, 1)
+	require.Equal(t, "resolve station for spotify:playlist:abc", p.loader.queue[0].name)
+}
+
+func TestAutoplayContextUri(t *testing.T) {
+	require.Equal(t, "spotify:playlist:abc", autoplayContextUri("spotify:station:playlist:abc"))
+	require.Equal(t, "spotify:album:abc", autoplayContextUri("spotify:album:abc"))
+	require.Equal(t, "spotify:station:track:abc", autoplayContextUri("spotify:station:track:abc"))
+}

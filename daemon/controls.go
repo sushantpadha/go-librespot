@@ -1562,7 +1562,7 @@ func (p *AppPlayer) advanceTo(hasNextTrack bool, seed []string, drop bool, delay
 	p.state.player.Timestamp = time.Now().UnixMilli()
 	p.state.player.PositionAsOfTimestamp = 0
 
-	if !hasNextTrack && !p.app.cfg.DisableAutoplay && !strings.HasPrefix(p.state.player.ContextUri, "spotify:station:") {
+	if !hasNextTrack && !p.app.cfg.DisableAutoplay {
 		p.startAutoplay(seed, drop, then)
 		return
 	}
@@ -1613,6 +1613,15 @@ func (p *AppPlayer) advanceTo(hasNextTrack bool, seed []string, drop bool, delay
 	})
 }
 
+// autoplayContextUri maps a playlist station back to its playlist, which is
+// what the autoplay request wants; any other uri is left alone.
+func autoplayContextUri(uri string) string {
+	if id, ok := strings.CutPrefix(uri, "spotify:station:playlist:"); ok {
+		return "spotify:playlist:" + id
+	}
+	return uri
+}
+
 // startAutoplay resolves a station to carry on with once the context has run
 // out, and starts playing it.
 func (p *AppPlayer) startAutoplay(prevTrackUris []string, drop bool, then func(bool, error)) {
@@ -1624,7 +1633,7 @@ func (p *AppPlayer) startAutoplay(prevTrackUris []string, drop bool, then func(b
 		return
 	}
 
-	contextUri := p.state.player.ContextUri
+	contextUri := autoplayContextUri(p.state.player.ContextUri)
 	p.app.log.Debugf("resolving autoplay station for %d tracks", len(prevTrackUris))
 
 	p.loadGen++
