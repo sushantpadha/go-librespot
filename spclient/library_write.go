@@ -252,7 +252,7 @@ func (c *Spclient) PlaylistRename(ctx context.Context, playlist librespot.Spotif
 // place, which is where it ends up. It returns ErrPlaylistConflict when the
 // playlist moved on since.
 func (c *Spclient) PlaylistMove(ctx context.Context, playlist librespot.SpotifyId, username string, revision []byte, from, to int) error {
-	if to > from {
+	if to > from { // Spotify counts to_index before the item is taken out
 		to++
 	}
 	return c.playlistChange(ctx, playlistPath(playlist), username, revision, &playlist4pb.Op{

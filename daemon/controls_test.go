@@ -50,5 +50,5 @@ func TestAdvanceToAutoplaysAfterAStation(t *testing.T) {
 func TestAutoplayContextUri(t *testing.T) {
 	require.Equal(t, "spotify:playlist:abc", autoplayContextUri("spotify:station:playlist:abc"))
 	require.Equal(t, "spotify:album:abc", autoplayContextUri("spotify:album:abc"))
-	require.Equal(t, "spotify:station:track:abc", autoplayContextUri("spotify:station:track:abc"))
+	require.Equal(t, "spotify:track:abc", autoplayContextUri("spotify:station:track:abc"))
 }

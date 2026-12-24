@@ -1613,11 +1613,11 @@ func (p *AppPlayer) advanceTo(hasNextTrack bool, seed []string, drop bool, delay
 	})
 }
 
-// autoplayContextUri maps a playlist station back to its playlist, which is
-// what the autoplay request wants; any other uri is left alone.
+// autoplayContextUri maps a station back to what it was made from, which is
+// what the autoplay request wants: spotify:station:album:x to spotify:album:x.
 func autoplayContextUri(uri string) string {
-	if id, ok := strings.CutPrefix(uri, "spotify:station:playlist:"); ok {
-		return "spotify:playlist:" + id
+	if from, ok := strings.CutPrefix(uri, "spotify:station:"); ok && strings.Contains(from, ":") {
+		return "spotify:" + from
 	}
 	return uri
 }
