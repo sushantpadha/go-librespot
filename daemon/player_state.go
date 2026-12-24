@@ -69,6 +69,15 @@ func (s *State) setPaused(val bool) {
 	}
 }
 
+// clearTrack forgets the current track together with its playback id. The
+// two travel as a pair: the official clients read the track through the
+// playback id, and a state that carries a playback id without a track makes
+// Spotify for Android crash (#434).
+func (s *State) clearTrack() {
+	s.player.Track = nil
+	s.player.PlaybackId = ""
+}
+
 func (s *State) setActive(val bool) {
 	if val {
 		if s.active {
@@ -205,11 +214,19 @@ func deviceAddressMask() string {
 }
 
 func (p *AppPlayer) initState() {
+	// The first state pushed to Spotify must carry the real level: a controller
+	// steps its volume buttons from what it was shown. Without external volume
+	// the session sets its own once the dealer connects.
+	volume := uint32(player.MaxStateVolume)
+	if p.app.cfg.ExternalVolume {
+		volume = p.app.sessionVolume()
+	}
+
 	p.state = &State{
 		lastCommand: nil,
 		device: &connectpb.DeviceInfo{
 			CanPlay:               true,
-			Volume:                player.MaxStateVolume,
+			Volume:                volume,
 			Name:                  p.app.cfg.DeviceName,
 			DeviceId:              p.app.deviceId,
 			DeviceType:            p.app.deviceType,
@@ -219,6 +236,7 @@ func (p *AppPlayer) initState() {
 			Brand:                 "spotify",
 			Model:                 "go-librespot",
 			License:               "premium",
+			IsGroup:               p.app.cfg.DeviceIsGroup,
 			Capabilities: &connectpb.Capabilities{
 				CanBePlayer:                true,
 				RestrictToLocal:            false,
@@ -393,6 +411,7 @@ func (p *AppPlayer) buildStateRequest(reason connectpb.PutStateReason) *connectp
 // applyStatePushResult folds the outcome of a push back into the state. Runs on
 // the Run goroutine.
 func (p *AppPlayer) applyStatePushResult(res statePushResult) {
+	p.setCluster(res.cluster)
 	if res.publicIp != "" {
 		p.state.device.PublicIp = res.publicIp
 	}

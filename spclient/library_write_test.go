@@ -292,3 +292,50 @@ func (suite *RequestSuite) TestRootlistRemoveRemovesByKey() {
 	suite.True(op.GetRem().GetItemsAsKey())
 	suite.Equal("spotify:playlist:old", op.GetRem().GetItems()[0].GetUri())
 }
+
+func (suite *RequestSuite) TestCollectionPageReadsPage() {
+	suite.handler = func(_ int, w http.ResponseWriter) {
+		body, _ := proto.Marshal(&collectionpb.PageResponse{
+			Items:         []*collectionpb.CollectionItem{{Uri: "spotify:track:a", AddedAt: 1}},
+			NextPageToken: "next",
+		})
+		_, _ = w.Write(body)
+	}
+
+	page, err := suite.spclient.CollectionPage(suite.T().Context(), "user", spclient.CollectionSetLikedSongs, "tok", 300)
+	suite.Require().NoError(err)
+	suite.Equal("next", page.GetNextPageToken())
+	suite.Require().Len(page.GetItems(), 1)
+
+	got := suite.requests()[0]
+	suite.Equal("/collection/v2/paging", got.path)
+	suite.Equal("application/vnd.collection-v2.spotify.proto", got.header.Get("Content-Type"))
+
+	var req collectionpb.PageRequest
+	suite.Require().NoError(proto.Unmarshal(got.body, &req))
+	suite.Equal("user", req.GetUsername())
+	suite.Equal("collection", req.GetSet())
+	suite.Equal("tok", req.GetPaginationToken())
+	suite.Equal(int32(300), req.GetLimit())
+}
+
+func (suite *RequestSuite) TestRootlistContentsReadsTheUsersRootlist() {
+	suite.handler = func(_ int, w http.ResponseWriter) {
+		_, _ = w.Write(playlistPage([]byte{4}, 0, false, "spotify:start-group:1:Mixes", "spotify:playlist:a", "spotify:end-group:1"))
+	}
+
+	revision, uris, err := suite.spclient.RootlistContents(suite.T().Context(), "user")
+	suite.Require().NoError(err)
+	suite.Equal([]byte{4}, revision)
+	suite.Equal([]string{"spotify:start-group:1:Mixes", "spotify:playlist:a", "spotify:end-group:1"}, uris, "folder markers are entries too")
+	suite.Equal("/playlist/v2/user/user/rootlist", suite.requests()[0].path)
+}
+
+func (suite *RequestSuite) TestPlaylistCreateReportsAStatus() {
+	suite.handler = func(_ int, w http.ResponseWriter) { w.WriteHeader(http.StatusForbidden) }
+
+	_, err := suite.spclient.PlaylistCreate(suite.T().Context(), "user", "Road Trip")
+	var status *spclient.StatusError
+	suite.Require().ErrorAs(err, &status)
+	suite.Equal(http.StatusForbidden, status.StatusCode)
+}

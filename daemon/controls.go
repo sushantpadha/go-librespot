@@ -352,7 +352,7 @@ func (p *AppPlayer) loadContext(spotCtx *connectpb.Context, skipTo skipToFunc, p
 	// track is not known until the context resolves. The stream that was
 	// playing carries on until then and may still raise events, so nothing on
 	// the loop may assume Track is set.
-	p.state.player.Track = nil
+	p.state.clearTrack()
 	p.state.player.PrevTracks = nil
 	p.state.player.NextTracks = nil
 	p.state.player.Index = nil
@@ -654,7 +654,7 @@ func (p *AppPlayer) abandonTransfer() {
 	p.state.player.ContextUrl = ""
 	p.state.player.ContextMetadata = nil
 	p.state.player.ContextRestrictions = nil
-	p.state.player.Track = nil
+	p.state.clearTrack()
 	p.state.player.PrevTracks = nil
 	p.state.player.NextTracks = nil
 	p.state.player.Index = nil
@@ -862,7 +862,7 @@ func (p *AppPlayer) loadCurrentTrack(paused, drop, resume bool, delay time.Durat
 	var notBefore time.Time
 	if delay > 0 {
 		notBefore = time.Now().Add(delay)
-		p.app.log.WithField("uri", spotId.Uri()).Debugf("holding load for %s in case another skip follows", delay)
+		p.app.log.WithField("uri", spotId.Uri()).Debugf("holding load for %s", delay)
 	}
 
 	p.loader.submit(loaderJob{
@@ -1225,11 +1225,17 @@ func (p *AppPlayer) play() error {
 	seekPos := p.state.trackPosition()
 	seekPos = max(0, min(seekPos, int64(p.primaryStream.Media.Duration())))
 	if err := p.player.SeekMs(seekPos); err != nil {
-		return fmt.Errorf("failed seeking before play: %w", err)
+		err = fmt.Errorf("failed seeking before play: %w", err)
+		p.emitPlaybackError(playbackErrorStageResume, p.state.player.Track.GetUri(), err)
+		return err
 	}
 
+	// Resuming opens the output again, which fails when another program holds
+	// the device. Nothing else tells API clients that the resume didn't happen.
 	if err := p.player.Play(); err != nil {
-		return fmt.Errorf("failed starting playback: %w", err)
+		err = fmt.Errorf("failed starting playback: %w", err)
+		p.emitPlaybackError(playbackErrorStageResume, p.state.player.Track.GetUri(), err)
+		return err
 	}
 
 	streamPos := p.player.PositionMs()
@@ -1581,20 +1587,29 @@ func (p *AppPlayer) advanceTo(hasNextTrack bool, seed []string, drop bool, delay
 	p.loadCurrentTrack(!hasNextTrack, drop, true, delay, func(err error) {
 		if err == nil {
 			p.consecutiveUnplayableSkips = 0
+			p.consecutiveKeyRefusals = 0
 			then(hasNextTrack, nil)
 			return
 		}
 
 		if !isUnplayableMedia(err) {
 			p.consecutiveUnplayableSkips = 0
+			p.consecutiveKeyRefusals = 0
 			then(false, fmt.Errorf("failed loading current track (advance to %s): %w", uri, err))
 			return
 		}
 
+		var backoff time.Duration
 		var keyErr *audio.KeyProviderError
 		if errors.As(err, &keyErr) {
+			p.consecutiveKeyRefusals++
+			backoff = keyRefusalBackoff(p.consecutiveKeyRefusals)
 			p.app.log.WithError(err).Warnf("skipping track: Spotify refused the audio key (code %d) for this playback context: %s", keyErr.Code, uri)
+			if backoff > 0 {
+				p.app.log.Infof("%d audio keys refused in a row, waiting %s before the next track", p.consecutiveKeyRefusals, backoff)
+			}
 		} else {
+			p.consecutiveKeyRefusals = 0
 			p.app.log.WithError(err).Infof("skipping unplayable media: %s", uri)
 		}
 
@@ -1609,7 +1624,7 @@ func (p *AppPlayer) advanceTo(hasNextTrack bool, seed []string, drop bool, delay
 			return
 		}
 
-		p.advanceNext(true, drop, 0, then)
+		p.advanceNext(true, drop, backoff, then)
 	})
 }
 
@@ -1620,6 +1635,31 @@ func autoplayContextUri(uri string) string {
 		return "spotify:" + from
 	}
 	return uri
+}
+
+// A track or two whose key is refused is ordinary: Spotify gates some tracks
+// per context. A long run of refusals is Spotify throttling the account, and
+// asking for the next key at once only keeps it throttled. So past
+// keyRefusalsBeforeBackoff refusals in a row, the next load waits, starting at
+// keyRefusalBackoffBase and doubling up to keyRefusalBackoffMax. A skip made
+// meanwhile still replaces the waiting load at once.
+const (
+	keyRefusalsBeforeBackoff = 2
+	keyRefusalBackoffBase    = time.Second
+	keyRefusalBackoffMax     = 16 * time.Second
+)
+
+// keyRefusalBackoff reports how long to wait before loading the next track
+// after refused audio keys in a row.
+func keyRefusalBackoff(refusals int) time.Duration {
+	n := refusals - keyRefusalsBeforeBackoff
+	if n <= 0 {
+		return 0
+	}
+	if n > 5 {
+		return keyRefusalBackoffMax
+	}
+	return min(keyRefusalBackoffBase<<(n-1), keyRefusalBackoffMax)
 }
 
 // startAutoplay resolves a station to carry on with once the context has run
@@ -1675,10 +1715,15 @@ func (p *AppPlayer) startAutoplay(prevTrackUris []string, drop bool, then func(b
 	})
 }
 
-// Return the volume as an integer in the range 0..player.MaxStateVolume, as
-// used in the API.
+// apiVolume is the session's volume in the API's range, 0..volume_steps.
 func (p *AppPlayer) apiVolume() uint32 {
-	return uint32(math.Round(float64(p.state.device.Volume*p.app.cfg.VolumeSteps) / player.MaxStateVolume))
+	return p.app.volumeSteps(p.state.device.Volume)
+}
+
+// volumeSteps converts a volume in the range 0..player.MaxStateVolume to the
+// API's range, 0..volume_steps.
+func (app *App) volumeSteps(volume uint32) uint32 {
+	return uint32(math.Round(float64(volume*app.cfg.VolumeSteps) / player.MaxStateVolume))
 }
 
 // Set the player volume to the new volume, also notifies about the change.
@@ -1691,12 +1736,7 @@ func (p *AppPlayer) updateVolume(newVal uint32) {
 
 	p.app.log.Debugf("update volume requested to %d/%d", newVal, player.MaxStateVolume)
 	p.player.SetVolume(newVal)
-
-	// Save the volume to the state
-	p.app.stateMu.Lock()
-	p.app.state.LastVolume = &newVal
-	p.app.stateMu.Unlock()
-	p.app.requestPersist()
+	p.app.setVolume(newVal)
 
 	// Replace whatever is already queued. The mixer writes to this channel too,
 	// so the send has to tolerate losing the race for the freed slot: this
@@ -1710,6 +1750,59 @@ func (p *AppPlayer) updateVolume(newVal uint32) {
 	case p.volumeUpdate <- float32(newVal) / player.MaxStateVolume:
 	default:
 	}
+}
+
+// setVolume records newVal, in the range 0..player.MaxStateVolume, as the
+// volume that outlives sessions, and saves it.
+func (app *App) setVolume(newVal uint32) {
+	app.stateMu.Lock()
+	app.volume = &newVal
+	app.state.LastVolume = &newVal
+	app.stateMu.Unlock()
+	app.requestPersist()
+}
+
+// setVolumeWithoutSession takes a volume set through the API while there is no
+// session, so that the next one starts from it.
+func (app *App) setVolumeWithoutSession(data ApiSetVolume) {
+	newVal := app.volumeFromApi(data, app.sessionVolume())
+	app.log.Debugf("volume set to %d/%d without a session", newVal, player.MaxStateVolume)
+	app.setVolume(newVal)
+}
+
+// volumeWithoutSession answers a volume request while there is no session with
+// the volume the next one starts from.
+func (app *App) volumeWithoutSession() *ApiVolume {
+	return &ApiVolume{Max: app.cfg.VolumeSteps, Value: app.volumeSteps(app.sessionVolume())}
+}
+
+// sessionVolume is the volume a session starts at when the volume is external:
+// the last one set while this process runs, else the one saved by an earlier
+// run unless ignore_last_volume is set, else initial_volume.
+func (app *App) sessionVolume() uint32 {
+	app.stateMu.Lock()
+	defer app.stateMu.Unlock()
+
+	switch {
+	case app.volume != nil:
+		return *app.volume
+	case !app.cfg.IgnoreLastVolume && app.state.LastVolume != nil:
+		return *app.state.LastVolume
+	default:
+		return min(app.cfg.InitialVolume, app.cfg.VolumeSteps) * player.MaxStateVolume / app.cfg.VolumeSteps
+	}
+}
+
+// volumeFromApi resolves a set_volume request, given in steps, against current,
+// and returns the result in the range 0..player.MaxStateVolume.
+func (app *App) volumeFromApi(data ApiSetVolume, current uint32) uint32 {
+	steps := int32(app.cfg.VolumeSteps)
+	target := data.Volume
+	if data.Relative {
+		target += int32(app.volumeSteps(current))
+	}
+	target = max(min(target, steps), 0)
+	return uint32(target) * player.MaxStateVolume / uint32(steps)
 }
 
 // Send notification that the volume changed.

@@ -47,6 +47,11 @@ type AppPlayer struct {
 	app  *App
 	sess *session.Session
 
+	// cluster is the latest Spotify Connect cluster the service sent. Only the
+	// Run goroutine touches it.
+	cluster   *connectpb.Cluster
+	clusterAt time.Time
+
 	ctx    context.Context
 	cancel context.CancelFunc
 
@@ -162,6 +167,11 @@ type AppPlayer struct {
 	// of refused tracks (even at the very start of a context) advances to the first playable
 	// one instead of freezing, and can never loop forever. Reset to 0 on any successful load.
 	consecutiveUnplayableSkips int
+
+	// consecutiveKeyRefusals counts the audio keys Spotify refused in a row, so
+	// that advancing past them can back off, see keyRefusalBackoff. Reset by any
+	// load that does not end in a refused key.
+	consecutiveKeyRefusals int
 }
 
 // requestLogout hands this player back to the daemon to be torn down. With
@@ -267,12 +277,17 @@ func (p *AppPlayer) handleDealerMessage(msg dealer.Message) error {
 			return fmt.Errorf("failed unmarshalling ClusterUpdate: %w", err)
 		}
 
+		p.setCluster(clusterUpdate.Cluster)
+		if resp := p.connectDevices(time.Now()); resp != nil {
+			p.app.server.Emit(&ApiEvent{Type: ApiEventTypeCluster, Data: resp})
+		}
+
 		if !p.state.active {
 			p.state.lastClusterTimestamp = clusterUpdate.Cluster.GetPlayerState().GetTimestamp()
 		}
 
 		otherActive := p.state.active && clusterUpdate.Cluster.ActiveDeviceId != p.app.deviceId
-		stopBeingActive := otherActive && clusterUpdate.Cluster.PlayerState.Timestamp > p.state.activationTimestamp
+		stopBeingActive := otherActive && clusterUpdate.Cluster.GetPlayerState().GetTimestamp() > p.state.activationTimestamp
 
 		// We are still the active device, do not quit
 		if !stopBeingActive {
@@ -480,7 +495,7 @@ func (p *AppPlayer) handlePlayerCommand(req dealer.RequestPayload) error {
 		//
 		// A context can arrive without a track in it, which would otherwise be
 		// dereferenced here; the loader then plays it from the top.
-		p.state.player.Track = nil
+		p.state.clearTrack()
 		if current := transferState.Playback.CurrentTrack; singleTrackContext(current) != nil {
 			contextSpotType := librespot.InferSpotifyIdTypeFromContext(transferState.CurrentSession.Context)
 			p.state.player.Track = librespot.ContextTrackToProvidedTrack(contextSpotType, current)
@@ -749,6 +764,14 @@ func (p *AppPlayer) handleApiRequest(req ApiRequest) (any, error) {
 		p.scheduleContextEnumerate(data.Uri)
 
 		return p.contextTracksResponse(data.Uri, uris, ready), nil
+	case ApiRequestTypeConnectDevices:
+		resp := p.connectDevices(time.Now())
+		if resp == nil {
+			return nil, ErrNotFound
+		}
+		return resp, nil
+	case ApiRequestTypeConnectTransfer, ApiRequestTypeConnectCommand:
+		return p.handleConnectControl(req)
 	case ApiRequestTypeResume:
 		_ = p.play()
 		return nil, nil
@@ -778,7 +801,8 @@ func (p *AppPlayer) handleApiRequest(req ApiRequest) (any, error) {
 		_ = p.seek(position)
 		return nil, nil
 	case ApiRequestTypePrev:
-		_ = p.skipPrev(true)
+		data := req.Data.(ApiPrev)
+		_ = p.skipPrev(data.AllowSeeking == nil || *data.AllowSeeking)
 		return nil, nil
 	case ApiRequestTypeNext:
 		data := req.Data.(ApiNext)
@@ -870,18 +894,7 @@ func (p *AppPlayer) handleApiRequest(req ApiRequest) (any, error) {
 			Value: p.apiVolume(),
 		}, nil
 	case ApiRequestTypeSetVolume:
-		data := req.Data.(ApiSetVolume)
-
-		var volume int32
-		if data.Relative {
-			volume = int32(p.apiVolume())
-			volume += data.Volume
-			volume = max(min(volume, int32(p.app.cfg.VolumeSteps)), 0)
-		} else {
-			volume = data.Volume
-		}
-
-		p.updateVolume(uint32(volume) * player.MaxStateVolume / p.app.cfg.VolumeSteps)
+		p.updateVolume(p.app.volumeFromApi(req.Data.(ApiSetVolume), p.state.device.Volume))
 		return nil, nil
 	case ApiRequestTypeSetRepeatingContext:
 		val := req.Data.(bool)
@@ -925,7 +938,7 @@ func (p *AppPlayer) handleApiRequest(req ApiRequest) (any, error) {
 	case ApiRequestTypeLibraryPlaylists:
 		// Like the token, the rootlist touches no player state, so the loop
 		// does not wait on the playlist service for it.
-		data := req.Data.(ApiRequestDataLibraryPlaylists)
+		data := req.Data.(ApiRequestDataLibraryPage)
 		reply := apiReply(req)
 		spc, username := p.sess.Spclient(), p.sess.Username()
 		p.goDetached(libraryPlaylistsTimeout, func(ctx context.Context) {
@@ -936,6 +949,48 @@ func (p *AppPlayer) handleApiRequest(req ApiRequest) (any, error) {
 			}
 
 			reply.done(pageLibraryPlaylists(playlists, data.Offset, data.Limit), nil)
+		})
+
+		return nil, errReplyDeferred
+	case ApiRequestTypeLibraryAlbums, ApiRequestTypeLibraryArtists:
+		data := req.Data.(ApiRequestDataLibraryPage)
+		reply := apiReply(req)
+		spc, username, imageUrl := p.sess.Spclient(), p.sess.Username(), p.imageUrlFunc()
+		p.goDetached(libraryPlaylistsTimeout, func(ctx context.Context) {
+			if req.Type == ApiRequestTypeLibraryAlbums {
+				albums, err := fetchLibraryAlbums(ctx, spc, username, imageUrl, data.Offset, data.Limit)
+				if err != nil {
+					reply.done(nil, fmt.Errorf("failed listing saved albums: %w", err))
+					return
+				}
+				reply.done(albums, nil)
+				return
+			}
+
+			artists, err := fetchLibraryArtists(ctx, spc, username, imageUrl, data.Offset, data.Limit)
+			if err != nil {
+				reply.done(nil, fmt.Errorf("failed listing followed artists: %w", err))
+				return
+			}
+			reply.done(artists, nil)
+		})
+
+		return nil, errReplyDeferred
+	case ApiRequestTypeSearchTracks, ApiRequestTypeSearchAlbums, ApiRequestTypeSearchArtists,
+		ApiRequestTypeSearchPlaylists, ApiRequestTypeSearchShows, ApiRequestTypeSearchEpisodes,
+		ApiRequestTypeSearchSuggestions:
+		// Opt-in: pathfinder is an internal service whose persisted queries
+		// Spotify changes at will.
+		if !p.app.cfg.Search.Enabled {
+			return nil, ErrNotFound
+		}
+
+		// A search touches no player state either.
+		data := req.Data.(ApiRequestDataSearch)
+		reply := apiReply(req)
+		query, imageUrl := p.sess.Spclient().PathfinderQuery, newSearchImageUrlFunc(p.app.cfg.ImageSize)
+		p.goDetached(searchTimeout, func(ctx context.Context) {
+			reply.done(runSearch(ctx, query, imageUrl, req.Type, data))
 		})
 
 		return nil, errReplyDeferred
@@ -1420,11 +1475,24 @@ func (p *AppPlayer) Run(apiRecv <-chan ApiRequest, mprisRecv <-chan mpris.MediaP
 		return
 	}
 
-	apRecv := p.sess.Accesspoint().Receive(ap.PacketTypeProductInfo, ap.PacketTypeCountryCode)
-	msgRecv := p.sess.Dealer().ReceiveMessage("hm://pusher/v1/connections/", "hm://connect-state/v1/")
-	reqRecv := p.sess.Dealer().ReceiveRequest("hm://connect-state/v1/player/command")
-	playerRecv := p.player.Receive()
+	p.serve(
+		p.sess.Accesspoint().Receive(ap.PacketTypeProductInfo, ap.PacketTypeCountryCode),
+		p.sess.Dealer().ReceiveMessage("hm://pusher/v1/connections/", "hm://connect-state/v1/"),
+		p.sess.Dealer().ReceiveRequest("hm://connect-state/v1/player/command"),
+		p.player.Receive(),
+		apiRecv, mprisRecv,
+	)
+}
 
+// serve is Run's loop, split out so that tests can drive it without a session.
+func (p *AppPlayer) serve(
+	apRecv <-chan ap.Packet,
+	msgRecv <-chan dealer.Message,
+	reqRecv <-chan dealer.Request,
+	playerRecv <-chan player.Event,
+	apiRecv <-chan ApiRequest,
+	mprisRecv <-chan mpris.MediaPlayer2PlayerCommand,
+) {
 	volumeTimer := time.NewTimer(time.Minute)
 	volumeTimer.Stop() // don't emit a volume change event at start
 

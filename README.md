@@ -233,16 +233,32 @@ cache:
 
 Optionally, the daemon can cache track metadata (name, artists, cover art) in memory and fetch it — via the same
 internal API playback uses, not the rate-limited public Web API — for the tracks around the playback position. This
-enables a `next_track` field in `GET /status` and a `GET /context/tracks?uri=...` endpoint that lists any playable
-context (playlist, album, artist) in order with metadata, so a client can render a browsable song list and start any
-entry via `POST /player/play` with `skip_to_uri`. Everything is opt-in and disabled by default: a headless speaker has
-no use for metadata beyond the playing track and should not pay network requests for it.
+enables a `next_track` field in `GET /status` and a `GET /context/tracks?uri=...`
+endpoint that lists any playable context (playlist, album, artist) in order with metadata, so a client can render a
+browsable song list and start any entry via `POST /player/play` with `skip_to_uri`. Everything is opt-in and disabled by
+default: a headless speaker has no use for metadata beyond the playing track and should not pay network requests for it.
 
 ```yaml
 metadata:
   enabled: false # Cache + fetch metadata around the playback position; enables next_track and /context/tracks
   context_sweep: false # Also resolve metadata for the whole context when one starts playing (requires enabled)
   max_tracks: 800 # Maximum number of tracks of a context to enumerate and sweep; the metadata cache grows to fit it
+```
+
+### Search (experimental)
+
+Optionally, the daemon can search Spotify's catalog: `GET /search/tracks`, `/search/albums`, `/search/artists`,
+`/search/playlists`, `/search/shows` and `/search/episodes` return a page of one type each, and
+`GET /search/suggestions` completes a query being typed. Results carry their Spotify URIs, as elsewhere in the API.
+
+The searches go through pathfinder, the internal GraphQL service the official clients search with, using the session's
+own token rather than the rate-limited public Web API. Pathfinder only runs persisted queries, named by a hash that
+Spotify changes whenever it rebuilds one; until go-librespot is updated, that search then fails and the log names its
+operation. This is why search is experimental and disabled by default.
+
+```yaml
+search:
+  enabled: false # Answer the /search endpoints; disabled, nothing is sent to Spotify
 ```
 
 ### Volume synchronization
@@ -308,6 +324,7 @@ ignore_last_volume: false # Whether to ignore the last saved volume and always u
 external_volume: false # Whether volume is controlled externally 
 disable_autoplay: false # Whether autoplay of more songs should be disabled
 prefer_firewall_friendly_ports: false # Whether to try accesspoints on 443 and 80 before the default 4070
+accesspoint_ports: [] # Ports to try accesspoints on first, in order; overrides prefer_firewall_friendly_ports
 ```
 
 If your network only allows outbound HTTP and HTTPS, set
@@ -315,6 +332,11 @@ If your network only allows outbound HTTP and HTTPS, set
 4070, 443 and 80 and normally lists 4070 first, which restrictive firewalls
 tend to block; enabling this tries 443 first, then 80, and falls back to 4070.
 The dealer and spclient are unaffected, as they already use 443.
+
+Some networks intercept 443 and drop the accesspoint's handshake, which is not
+TLS, while letting 80 through. Each failed attempt costs up to the connect and
+handshake timeouts, so on those networks set `accesspoint_ports: [80, 443]` to
+try 80 first. Any port order works; ports not listed are tried last.
 
 With the pipe backend, opening the FIFO fails if no reader is connected when
 playback starts. Some readers (e.g. snapcast with `dryout_ms`) only connect to

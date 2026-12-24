@@ -13,6 +13,17 @@ import (
 	"github.com/oapi-codegen/runtime"
 )
 
+// Defines values for ConnectCommandEndpoint.
+const (
+	ConnectCommandEndpointPause     ConnectCommandEndpoint = "pause"
+	ConnectCommandEndpointPlay      ConnectCommandEndpoint = "play"
+	ConnectCommandEndpointResume    ConnectCommandEndpoint = "resume"
+	ConnectCommandEndpointSeekTo    ConnectCommandEndpoint = "seek_to"
+	ConnectCommandEndpointSetVolume ConnectCommandEndpoint = "set_volume"
+	ConnectCommandEndpointSkipNext  ConnectCommandEndpoint = "skip_next"
+	ConnectCommandEndpointSkipPrev  ConnectCommandEndpoint = "skip_prev"
+)
+
 // Defines values for QueueTrackProvider.
 const (
 	QueueTrackProviderContext QueueTrackProvider = "context"
@@ -33,6 +44,81 @@ const (
 type ApiAddToQueue struct {
 	// Uri The URI for the track that should be added
 	Uri string `json:"uri"`
+}
+
+// ApiConnectCommand A command for another device of the cluster
+type ApiConnectCommand struct {
+	DeviceId string                 `json:"device_id"`
+	Endpoint ConnectCommandEndpoint `json:"endpoint"`
+
+	// Paused For `play`, load the context but keep it paused
+	Paused bool `json:"paused,omitempty"`
+
+	// Position For `seek_to`, the position in milliseconds
+	Position int64 `json:"position,omitempty"`
+
+	// SkipToUri For `play`, the URI of the track of the context to start at
+	SkipToUri string `json:"skip_to_uri,omitempty"`
+
+	// Uri For `play`, the context URI to play
+	Uri string `json:"uri,omitempty"`
+
+	// Volume For `set_volume`, from 0 to 65535
+	Volume int32 `json:"volume,omitempty"`
+}
+
+// ConnectCommandEndpoint defines model for ConnectCommand.Endpoint.
+type ConnectCommandEndpoint string
+
+// ApiConnectDevice A device of the account's Spotify Connect cluster
+type ApiConnectDevice struct {
+	// CanTransfer Whether the device lists no reason to disallow a transfer
+	CanTransfer bool   `json:"can_transfer"`
+	Id          string `json:"id"`
+	IsActive    bool   `json:"is_active"`
+	IsOffline   bool   `json:"is_offline"`
+
+	// IsSelf Whether this is the daemon's own device
+	IsSelf bool   `json:"is_self"`
+	Name   string `json:"name"`
+
+	// Type Lowercase device type, e.g. `computer`, `smartphone`, `speaker`
+	Type string `json:"type"`
+
+	// Volume Volume from 0 to 65535
+	Volume int32 `json:"volume"`
+}
+
+// ApiConnectDevices The latest Spotify Connect cluster known to the daemon
+type ApiConnectDevices struct {
+	ActiveDeviceId string             `json:"active_device_id"`
+	Devices        []ApiConnectDevice `json:"devices"`
+
+	// ApiConnectNowPlaying The cluster's player state, as reported by the active device
+	ApiConnectNowPlaying *ApiConnectNowPlaying `json:"now_playing,omitempty"`
+}
+
+// ApiConnectNowPlaying The cluster's player state, as reported by the active device
+type ApiConnectNowPlaying struct {
+	AlbumName  string `json:"album_name"`
+	ArtistName string `json:"artist_name"`
+	ContextUri string `json:"context_uri"`
+	Duration   int64  `json:"duration"`
+	Paused     bool   `json:"paused"`
+	Playing    bool   `json:"playing"`
+
+	// Position Position in milliseconds, extrapolated to the time of the response
+	Position  int64  `json:"position"`
+	TrackName string `json:"track_name"`
+	TrackUri  string `json:"track_uri"`
+}
+
+// ApiConnectTransfer A transfer of playback to another device
+type ApiConnectTransfer struct {
+	DeviceId string `json:"device_id"`
+
+	// Paused Keep the playback paused on the target instead of resuming it
+	Paused bool `json:"paused,omitempty"`
 }
 
 // ApiContextTrackItem One entry of a context listing
@@ -70,6 +156,64 @@ type ApiDeviceAuth struct {
 
 	// Url The URL the user must visit to approve the request. It usually embeds the code already, in which case entering it is not needed.
 	Url string `json:"url"`
+}
+
+// ApiLibraryAlbum An album saved in the user's library, or found by a search
+type ApiLibraryAlbum struct {
+	// ArtistNames Names of the album artists
+	ArtistNames []string `json:"artist_names"`
+
+	// ImageUrl Cover image URL, null when unknown
+	ImageUrl *string `json:"image_url"`
+
+	// Name Album name, empty when its metadata could not be read
+	Name string `json:"name"`
+
+	// Uri Album URI
+	Uri string `json:"uri"`
+
+	// Year Release year, zero when unknown
+	Year int `json:"year"`
+}
+
+// ApiLibraryAlbums A page of the user's saved albums
+type ApiLibraryAlbums struct {
+	Items []ApiLibraryAlbum `json:"items"`
+
+	// Limit Maximum number of albums requested
+	Limit int `json:"limit"`
+
+	// Offset Index of the first returned album
+	Offset int `json:"offset"`
+
+	// Total Number of saved albums
+	Total int `json:"total"`
+}
+
+// ApiLibraryArtist An artist the user follows, or one found by a search
+type ApiLibraryArtist struct {
+	// ImageUrl Portrait image URL, null when unknown
+	ImageUrl *string `json:"image_url"`
+
+	// Name Artist name, empty when its metadata could not be read
+	Name string `json:"name"`
+
+	// Uri Artist URI
+	Uri string `json:"uri"`
+}
+
+// ApiLibraryArtists A page of the artists the user follows
+type ApiLibraryArtists struct {
+	Items []ApiLibraryArtist `json:"items"`
+
+	// Limit Maximum number of artists requested
+	Limit int `json:"limit"`
+
+	// Offset Index of the first returned artist
+	Offset int `json:"offset"`
+
+	// Total Number of followed artists
+	Total int `json:"total"`
 }
 
 // ApiLibraryPlaylist A playlist in the user's library
@@ -236,6 +380,12 @@ type ApiPlaylistRename struct {
 	PlaylistUri string `json:"playlist_uri"`
 }
 
+// ApiPrev A skip to previous payload
+type ApiPrev struct {
+	// AllowSeeking Whether to rewind a track played past three seconds instead of skipping to the previous one
+	AllowSeeking *bool `json:"allow_seeking,omitempty"`
+}
+
 // ApiQueue What plays after the current track, in play order
 type ApiQueue struct {
 	Tracks []ApiQueueTrack `json:"tracks"`
@@ -284,6 +434,149 @@ type ApiRepeatTrack struct {
 type ApiRoot struct {
 	// PlaybackReady Whether the daemon is fully bootstrapped and ready to accept /player/play
 	PlaybackReady bool `json:"playback_ready"`
+}
+
+// ApiSearchAlbums A page of the albums found by a search
+type ApiSearchAlbums struct {
+	Items []ApiLibraryAlbum `json:"items"`
+
+	// Limit Maximum number of results requested
+	Limit int `json:"limit"`
+
+	// Offset Index of the first returned result
+	Offset int `json:"offset"`
+
+	// Total Number of results as Spotify estimates it, raised to reach into the next page while there is one, and at most 1000; on the last page, the offset plus the results Spotify returned there
+	Total int `json:"total"`
+}
+
+// ApiSearchArtists A page of the artists found by a search
+type ApiSearchArtists struct {
+	Items []ApiLibraryArtist `json:"items"`
+
+	// Limit Maximum number of results requested
+	Limit int `json:"limit"`
+
+	// Offset Index of the first returned result
+	Offset int `json:"offset"`
+
+	// Total Number of results as Spotify estimates it, raised to reach into the next page while there is one, and at most 1000; on the last page, the offset plus the results Spotify returned there
+	Total int `json:"total"`
+}
+
+// ApiSearchPlaylist A playlist found by a search
+type ApiSearchPlaylist struct {
+	// Description Playlist description, empty when it has none
+	Description string `json:"description"`
+
+	// ImageUrl Cover image URL, null when unknown
+	ImageUrl *string `json:"image_url"`
+
+	// Name Playlist name
+	Name string `json:"name"`
+
+	// OwnerUsername Username of the playlist owner, "spotify" for editorial playlists
+	OwnerUsername string `json:"owner_username"`
+
+	// Uri Playlist URI
+	Uri string `json:"uri"`
+}
+
+// ApiSearchPlaylists A page of the playlists found by a search
+type ApiSearchPlaylists struct {
+	Items []ApiSearchPlaylist `json:"items"`
+
+	// Limit Maximum number of results requested
+	Limit int `json:"limit"`
+
+	// Offset Index of the first returned result
+	Offset int `json:"offset"`
+
+	// Total Number of results as Spotify estimates it, raised to reach into the next page while there is one, and at most 1000; on the last page, the offset plus the results Spotify returned there
+	Total int `json:"total"`
+}
+
+// ApiSearchShow A podcast show found by a search
+type ApiSearchShow struct {
+	// ImageUrl Cover image URL, null when unknown
+	ImageUrl *string `json:"image_url"`
+
+	// Name Show name
+	Name string `json:"name"`
+
+	// Publisher Name of the show's publisher
+	Publisher string `json:"publisher"`
+
+	// Uri Show URI
+	Uri string `json:"uri"`
+}
+
+// ApiSearchShows A page of the shows found by a search
+type ApiSearchShows struct {
+	Items []ApiSearchShow `json:"items"`
+
+	// Limit Maximum number of results requested
+	Limit int `json:"limit"`
+
+	// Offset Index of the first returned result
+	Offset int `json:"offset"`
+
+	// Total Number of results as Spotify estimates it, raised to reach into the next page while there is one, and at most 1000; on the last page, the offset plus the results Spotify returned there
+	Total int `json:"total"`
+}
+
+// ApiSearchSuggestions What Spotify suggests for a query being typed: complete queries, and results by type, each list in Spotify's order
+type ApiSearchSuggestions struct {
+	Albums    []ApiLibraryAlbum   `json:"albums"`
+	Artists   []ApiLibraryArtist  `json:"artists"`
+	Episodes  []ApiSearchTrack    `json:"episodes"`
+	Playlists []ApiSearchPlaylist `json:"playlists"`
+
+	// Queries Complete queries, to search for with the endpoints above
+	Queries []string         `json:"queries"`
+	Shows   []ApiSearchShow  `json:"shows"`
+	Tracks  []ApiSearchTrack `json:"tracks"`
+}
+
+// ApiSearchTrack A track or podcast episode found by a search. As in track, an episode names its show in artist_names, album_name and album_uri.
+type ApiSearchTrack struct {
+	// AlbumCoverUrl Album or episode cover URL, null when unknown
+	AlbumCoverUrl *string `json:"album_cover_url"`
+
+	// AlbumName Album name, or the show name for an episode
+	AlbumName string `json:"album_name"`
+
+	// AlbumUri Album URI, or the show URI for an episode
+	AlbumUri string `json:"album_uri"`
+
+	// ArtistNames Names of the artists, or of the show for an episode
+	ArtistNames []string `json:"artist_names"`
+
+	// ArtistUris Artist URIs, in the order of artist_names; empty for episodes
+	ArtistUris []string `json:"artist_uris"`
+
+	// Duration Duration in milliseconds
+	Duration int `json:"duration"`
+
+	// Name Name
+	Name string `json:"name"`
+
+	// Uri Track or episode URI
+	Uri string `json:"uri"`
+}
+
+// ApiSearchTracks A page of the tracks or episodes found by a search
+type ApiSearchTracks struct {
+	Items []ApiSearchTrack `json:"items"`
+
+	// Limit Maximum number of results requested
+	Limit int `json:"limit"`
+
+	// Offset Index of the first returned result
+	Offset int `json:"offset"`
+
+	// Total Number of results as Spotify estimates it, raised to reach into the next page while there is one, and at most 1000; on the last page, the offset plus the results Spotify returned there
+	Total int `json:"total"`
 }
 
 // ApiSeek A seek payload
@@ -458,6 +751,24 @@ type GetContextTracksParams struct {
 	Uri string `form:"uri" json:"uri"`
 }
 
+// GetLibraryAlbumsParams defines parameters for GetLibraryAlbums.
+type GetLibraryAlbumsParams struct {
+	// Offset Index of the first item to return
+	Offset int `form:"offset,omitempty" json:"offset,omitempty"`
+
+	// Limit Maximum number of items to return, from 1 to 500
+	Limit int `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// GetLibraryArtistsParams defines parameters for GetLibraryArtists.
+type GetLibraryArtistsParams struct {
+	// Offset Index of the first item to return
+	Offset int `form:"offset,omitempty" json:"offset,omitempty"`
+
+	// Limit Maximum number of items to return, from 1 to 500
+	Limit int `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
 // GetLikedParams defines parameters for GetLiked.
 type GetLikedParams struct {
 	// Uris Comma-separated track URIs, 1 to 50
@@ -487,6 +798,93 @@ type PlayerQueueParams struct {
 	// Limit Maximum number of context tracks to list
 	Limit int `form:"limit,omitempty" json:"limit,omitempty"`
 }
+
+// GetSearchAlbumsParams defines parameters for GetSearchAlbums.
+type GetSearchAlbumsParams struct {
+	// Q The search query, 1 to 200 characters once trimmed
+	Q string `form:"q" json:"q"`
+
+	// Offset Index of the first result to return; offset plus limit may not exceed 1000
+	Offset int `form:"offset,omitempty" json:"offset,omitempty"`
+
+	// Limit Maximum number of results to return, from 1 to 50
+	Limit int `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// GetSearchArtistsParams defines parameters for GetSearchArtists.
+type GetSearchArtistsParams struct {
+	// Q The search query, 1 to 200 characters once trimmed
+	Q string `form:"q" json:"q"`
+
+	// Offset Index of the first result to return; offset plus limit may not exceed 1000
+	Offset int `form:"offset,omitempty" json:"offset,omitempty"`
+
+	// Limit Maximum number of results to return, from 1 to 50
+	Limit int `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// GetSearchEpisodesParams defines parameters for GetSearchEpisodes.
+type GetSearchEpisodesParams struct {
+	// Q The search query, 1 to 200 characters once trimmed
+	Q string `form:"q" json:"q"`
+
+	// Offset Index of the first result to return; offset plus limit may not exceed 1000
+	Offset int `form:"offset,omitempty" json:"offset,omitempty"`
+
+	// Limit Maximum number of results to return, from 1 to 50
+	Limit int `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// GetSearchPlaylistsParams defines parameters for GetSearchPlaylists.
+type GetSearchPlaylistsParams struct {
+	// Q The search query, 1 to 200 characters once trimmed
+	Q string `form:"q" json:"q"`
+
+	// Offset Index of the first result to return; offset plus limit may not exceed 1000
+	Offset int `form:"offset,omitempty" json:"offset,omitempty"`
+
+	// Limit Maximum number of results to return, from 1 to 50
+	Limit int `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// GetSearchShowsParams defines parameters for GetSearchShows.
+type GetSearchShowsParams struct {
+	// Q The search query, 1 to 200 characters once trimmed
+	Q string `form:"q" json:"q"`
+
+	// Offset Index of the first result to return; offset plus limit may not exceed 1000
+	Offset int `form:"offset,omitempty" json:"offset,omitempty"`
+
+	// Limit Maximum number of results to return, from 1 to 50
+	Limit int `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// GetSearchSuggestionsParams defines parameters for GetSearchSuggestions.
+type GetSearchSuggestionsParams struct {
+	// Q The search query, 1 to 200 characters once trimmed
+	Q string `form:"q" json:"q"`
+
+	// Limit Maximum number of suggestions to return, from 1 to 30
+	Limit int `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// GetSearchTracksParams defines parameters for GetSearchTracks.
+type GetSearchTracksParams struct {
+	// Q The search query, 1 to 200 characters once trimmed
+	Q string `form:"q" json:"q"`
+
+	// Offset Index of the first result to return; offset plus limit may not exceed 1000
+	Offset int `form:"offset,omitempty" json:"offset,omitempty"`
+
+	// Limit Maximum number of results to return, from 1 to 50
+	Limit int `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// ConnectCommandJSONRequestBody defines body for ConnectCommand for application/json ContentType.
+type ConnectCommandJSONRequestBody = ApiConnectCommand
+
+// ConnectTransferJSONRequestBody defines body for ConnectTransfer for application/json ContentType.
+type ConnectTransferJSONRequestBody = ApiConnectTransfer
 
 // SetLikedJSONRequestBody defines body for SetLiked for application/json ContentType.
 type SetLikedJSONRequestBody = ApiSetLiked
@@ -521,6 +919,9 @@ type PlayerOutputJSONRequestBody = ApiOutput
 // PlayerPlayJSONRequestBody defines body for PlayerPlay for application/json ContentType.
 type PlayerPlayJSONRequestBody = ApiPlay
 
+// PlayerPrevJSONRequestBody defines body for PlayerPrev for application/json ContentType.
+type PlayerPrevJSONRequestBody = ApiPrev
+
 // PlayerQueueRemoveJSONRequestBody defines body for PlayerQueueRemove for application/json ContentType.
 type PlayerQueueRemoveJSONRequestBody = ApiQueueItem
 
@@ -554,11 +955,26 @@ type ServerInterface interface {
 	// (GET /auth/code)
 	GetAuthCode(w http.ResponseWriter, r *http.Request)
 
+	// (POST /connect/command)
+	ConnectCommand(w http.ResponseWriter, r *http.Request)
+
+	// (GET /connect/devices)
+	GetConnectDevices(w http.ResponseWriter, r *http.Request)
+
+	// (POST /connect/transfer)
+	ConnectTransfer(w http.ResponseWriter, r *http.Request)
+
 	// (GET /context/tracks)
 	GetContextTracks(w http.ResponseWriter, r *http.Request, params GetContextTracksParams)
 
 	// (GET /events)
 	GetEvents(w http.ResponseWriter, r *http.Request)
+
+	// (GET /library/albums)
+	GetLibraryAlbums(w http.ResponseWriter, r *http.Request, params GetLibraryAlbumsParams)
+
+	// (GET /library/artists)
+	GetLibraryArtists(w http.ResponseWriter, r *http.Request, params GetLibraryArtistsParams)
 
 	// (GET /library/liked)
 	GetLiked(w http.ResponseWriter, r *http.Request, params GetLikedParams)
@@ -644,6 +1060,27 @@ type ServerInterface interface {
 	// (POST /player/volume)
 	PlayerSetVolume(w http.ResponseWriter, r *http.Request)
 
+	// (GET /search/albums)
+	GetSearchAlbums(w http.ResponseWriter, r *http.Request, params GetSearchAlbumsParams)
+
+	// (GET /search/artists)
+	GetSearchArtists(w http.ResponseWriter, r *http.Request, params GetSearchArtistsParams)
+
+	// (GET /search/episodes)
+	GetSearchEpisodes(w http.ResponseWriter, r *http.Request, params GetSearchEpisodesParams)
+
+	// (GET /search/playlists)
+	GetSearchPlaylists(w http.ResponseWriter, r *http.Request, params GetSearchPlaylistsParams)
+
+	// (GET /search/shows)
+	GetSearchShows(w http.ResponseWriter, r *http.Request, params GetSearchShowsParams)
+
+	// (GET /search/suggestions)
+	GetSearchSuggestions(w http.ResponseWriter, r *http.Request, params GetSearchSuggestionsParams)
+
+	// (GET /search/tracks)
+	GetSearchTracks(w http.ResponseWriter, r *http.Request, params GetSearchTracksParams)
+
 	// (POST /set_device_name)
 	SetDeviceName(w http.ResponseWriter, r *http.Request)
 
@@ -682,6 +1119,48 @@ func (siw *ServerInterfaceWrapper) GetAuthCode(w http.ResponseWriter, r *http.Re
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetAuthCode(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ConnectCommand operation middleware
+func (siw *ServerInterfaceWrapper) ConnectCommand(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ConnectCommand(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetConnectDevices operation middleware
+func (siw *ServerInterfaceWrapper) GetConnectDevices(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetConnectDevices(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ConnectTransfer operation middleware
+func (siw *ServerInterfaceWrapper) ConnectTransfer(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ConnectTransfer(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -730,6 +1209,76 @@ func (siw *ServerInterfaceWrapper) GetEvents(w http.ResponseWriter, r *http.Requ
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetEvents(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetLibraryAlbums operation middleware
+func (siw *ServerInterfaceWrapper) GetLibraryAlbums(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetLibraryAlbumsParams
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameter("form", true, false, "offset", r.URL.Query(), &params.Offset)
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameter("form", true, false, "limit", r.URL.Query(), &params.Limit)
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetLibraryAlbums(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetLibraryArtists operation middleware
+func (siw *ServerInterfaceWrapper) GetLibraryArtists(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetLibraryArtistsParams
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameter("form", true, false, "offset", r.URL.Query(), &params.Offset)
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameter("form", true, false, "limit", r.URL.Query(), &params.Limit)
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetLibraryArtists(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1220,6 +1769,348 @@ func (siw *ServerInterfaceWrapper) PlayerSetVolume(w http.ResponseWriter, r *htt
 	handler.ServeHTTP(w, r)
 }
 
+// GetSearchAlbums operation middleware
+func (siw *ServerInterfaceWrapper) GetSearchAlbums(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetSearchAlbumsParams
+
+	// ------------- Required query parameter "q" -------------
+
+	if paramValue := r.URL.Query().Get("q"); paramValue != "" {
+
+	} else {
+		siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "q"})
+		return
+	}
+
+	err = runtime.BindQueryParameter("form", true, true, "q", r.URL.Query(), &params.Q)
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "q", Err: err})
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameter("form", true, false, "offset", r.URL.Query(), &params.Offset)
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameter("form", true, false, "limit", r.URL.Query(), &params.Limit)
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSearchAlbums(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetSearchArtists operation middleware
+func (siw *ServerInterfaceWrapper) GetSearchArtists(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetSearchArtistsParams
+
+	// ------------- Required query parameter "q" -------------
+
+	if paramValue := r.URL.Query().Get("q"); paramValue != "" {
+
+	} else {
+		siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "q"})
+		return
+	}
+
+	err = runtime.BindQueryParameter("form", true, true, "q", r.URL.Query(), &params.Q)
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "q", Err: err})
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameter("form", true, false, "offset", r.URL.Query(), &params.Offset)
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameter("form", true, false, "limit", r.URL.Query(), &params.Limit)
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSearchArtists(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetSearchEpisodes operation middleware
+func (siw *ServerInterfaceWrapper) GetSearchEpisodes(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetSearchEpisodesParams
+
+	// ------------- Required query parameter "q" -------------
+
+	if paramValue := r.URL.Query().Get("q"); paramValue != "" {
+
+	} else {
+		siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "q"})
+		return
+	}
+
+	err = runtime.BindQueryParameter("form", true, true, "q", r.URL.Query(), &params.Q)
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "q", Err: err})
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameter("form", true, false, "offset", r.URL.Query(), &params.Offset)
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameter("form", true, false, "limit", r.URL.Query(), &params.Limit)
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSearchEpisodes(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetSearchPlaylists operation middleware
+func (siw *ServerInterfaceWrapper) GetSearchPlaylists(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetSearchPlaylistsParams
+
+	// ------------- Required query parameter "q" -------------
+
+	if paramValue := r.URL.Query().Get("q"); paramValue != "" {
+
+	} else {
+		siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "q"})
+		return
+	}
+
+	err = runtime.BindQueryParameter("form", true, true, "q", r.URL.Query(), &params.Q)
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "q", Err: err})
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameter("form", true, false, "offset", r.URL.Query(), &params.Offset)
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameter("form", true, false, "limit", r.URL.Query(), &params.Limit)
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSearchPlaylists(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetSearchShows operation middleware
+func (siw *ServerInterfaceWrapper) GetSearchShows(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetSearchShowsParams
+
+	// ------------- Required query parameter "q" -------------
+
+	if paramValue := r.URL.Query().Get("q"); paramValue != "" {
+
+	} else {
+		siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "q"})
+		return
+	}
+
+	err = runtime.BindQueryParameter("form", true, true, "q", r.URL.Query(), &params.Q)
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "q", Err: err})
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameter("form", true, false, "offset", r.URL.Query(), &params.Offset)
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameter("form", true, false, "limit", r.URL.Query(), &params.Limit)
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSearchShows(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetSearchSuggestions operation middleware
+func (siw *ServerInterfaceWrapper) GetSearchSuggestions(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetSearchSuggestionsParams
+
+	// ------------- Required query parameter "q" -------------
+
+	if paramValue := r.URL.Query().Get("q"); paramValue != "" {
+
+	} else {
+		siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "q"})
+		return
+	}
+
+	err = runtime.BindQueryParameter("form", true, true, "q", r.URL.Query(), &params.Q)
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "q", Err: err})
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameter("form", true, false, "limit", r.URL.Query(), &params.Limit)
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSearchSuggestions(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetSearchTracks operation middleware
+func (siw *ServerInterfaceWrapper) GetSearchTracks(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetSearchTracksParams
+
+	// ------------- Required query parameter "q" -------------
+
+	if paramValue := r.URL.Query().Get("q"); paramValue != "" {
+
+	} else {
+		siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "q"})
+		return
+	}
+
+	err = runtime.BindQueryParameter("form", true, true, "q", r.URL.Query(), &params.Q)
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "q", Err: err})
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameter("form", true, false, "offset", r.URL.Query(), &params.Offset)
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameter("form", true, false, "limit", r.URL.Query(), &params.Limit)
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSearchTracks(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // SetDeviceName operation middleware
 func (siw *ServerInterfaceWrapper) SetDeviceName(w http.ResponseWriter, r *http.Request) {
 
@@ -1384,8 +2275,13 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 
 	m.HandleFunc("GET "+options.BaseURL+"/{$}", wrapper.GetRoot)
 	m.HandleFunc("GET "+options.BaseURL+"/auth/code", wrapper.GetAuthCode)
+	m.HandleFunc("POST "+options.BaseURL+"/connect/command", wrapper.ConnectCommand)
+	m.HandleFunc("GET "+options.BaseURL+"/connect/devices", wrapper.GetConnectDevices)
+	m.HandleFunc("POST "+options.BaseURL+"/connect/transfer", wrapper.ConnectTransfer)
 	m.HandleFunc("GET "+options.BaseURL+"/context/tracks", wrapper.GetContextTracks)
 	m.HandleFunc("GET "+options.BaseURL+"/events", wrapper.GetEvents)
+	m.HandleFunc("GET "+options.BaseURL+"/library/albums", wrapper.GetLibraryAlbums)
+	m.HandleFunc("GET "+options.BaseURL+"/library/artists", wrapper.GetLibraryArtists)
 	m.HandleFunc("GET "+options.BaseURL+"/library/liked", wrapper.GetLiked)
 	m.HandleFunc("POST "+options.BaseURL+"/library/liked", wrapper.SetLiked)
 	m.HandleFunc("GET "+options.BaseURL+"/library/playlists", wrapper.GetLibraryPlaylists)
@@ -1414,6 +2310,13 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc("POST "+options.BaseURL+"/player/stop", wrapper.PlayerStop)
 	m.HandleFunc("GET "+options.BaseURL+"/player/volume", wrapper.PlayerGetVolume)
 	m.HandleFunc("POST "+options.BaseURL+"/player/volume", wrapper.PlayerSetVolume)
+	m.HandleFunc("GET "+options.BaseURL+"/search/albums", wrapper.GetSearchAlbums)
+	m.HandleFunc("GET "+options.BaseURL+"/search/artists", wrapper.GetSearchArtists)
+	m.HandleFunc("GET "+options.BaseURL+"/search/episodes", wrapper.GetSearchEpisodes)
+	m.HandleFunc("GET "+options.BaseURL+"/search/playlists", wrapper.GetSearchPlaylists)
+	m.HandleFunc("GET "+options.BaseURL+"/search/shows", wrapper.GetSearchShows)
+	m.HandleFunc("GET "+options.BaseURL+"/search/suggestions", wrapper.GetSearchSuggestions)
+	m.HandleFunc("GET "+options.BaseURL+"/search/tracks", wrapper.GetSearchTracks)
 	m.HandleFunc("POST "+options.BaseURL+"/set_device_name", wrapper.SetDeviceName)
 	m.HandleFunc("GET "+options.BaseURL+"/status", wrapper.GetStatus)
 	m.HandleFunc("POST "+options.BaseURL+"/token", wrapper.GetToken)

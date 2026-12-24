@@ -6,13 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
@@ -136,6 +139,8 @@ const (
 	ApiRequestTypeReopenOutput        ApiRequestType = "reopen_output"
 	ApiRequestTypeContextTracks       ApiRequestType = "context_tracks"
 	ApiRequestTypeLibraryPlaylists    ApiRequestType = "library_playlists"
+	ApiRequestTypeLibraryAlbums       ApiRequestType = "library_albums"
+	ApiRequestTypeLibraryArtists      ApiRequestType = "library_artists"
 	ApiRequestTypeSetLiked            ApiRequestType = "set_liked"
 	ApiRequestTypeGetLiked            ApiRequestType = "get_liked"
 	ApiRequestTypePlaylistAddTracks   ApiRequestType = "playlist_add_tracks"
@@ -148,6 +153,16 @@ const (
 	ApiRequestTypeQueue               ApiRequestType = "queue"
 	ApiRequestTypeQueueRemove         ApiRequestType = "queue_remove"
 	ApiRequestTypeSkipTo              ApiRequestType = "skip_to"
+	ApiRequestTypeConnectDevices      ApiRequestType = "connect_devices"
+	ApiRequestTypeConnectTransfer     ApiRequestType = "connect_transfer"
+	ApiRequestTypeConnectCommand      ApiRequestType = "connect_command"
+	ApiRequestTypeSearchTracks        ApiRequestType = "search_tracks"
+	ApiRequestTypeSearchAlbums        ApiRequestType = "search_albums"
+	ApiRequestTypeSearchArtists       ApiRequestType = "search_artists"
+	ApiRequestTypeSearchPlaylists     ApiRequestType = "search_playlists"
+	ApiRequestTypeSearchShows         ApiRequestType = "search_shows"
+	ApiRequestTypeSearchEpisodes      ApiRequestType = "search_episodes"
+	ApiRequestTypeSearchSuggestions   ApiRequestType = "search_suggestions"
 )
 
 // ApiRequestDataContextTracks carries the uri query parameter of the context
@@ -156,9 +171,17 @@ type ApiRequestDataContextTracks struct {
 	Uri string
 }
 
-// ApiRequestDataLibraryPlaylists carries the paging query parameters of the
-// library playlists request.
-type ApiRequestDataLibraryPlaylists struct {
+// ApiRequestDataLibraryPage carries the paging query parameters of the
+// library listing requests.
+type ApiRequestDataLibraryPage struct {
+	Offset int
+	Limit  int
+}
+
+// ApiRequestDataSearch carries the query parameters of a search; suggestions
+// have no offset.
+type ApiRequestDataSearch struct {
+	Query  string
 	Offset int
 	Limit  int
 }
@@ -181,6 +204,7 @@ const (
 	ApiEventTypeShuffleContext ApiEventType = "shuffle_context"
 	ApiEventTypePlaybackReady  ApiEventType = "playback_ready"
 	ApiEventTypePlaybackError  ApiEventType = "playback_error"
+	ApiEventTypeCluster        ApiEventType = "cluster"
 )
 
 type ApiRequest struct {
@@ -258,9 +282,11 @@ func getBestImageIdForSize(images []*metadatapb.Image, size string) []byte {
 }
 
 func (p *AppPlayer) newApiResponseStatusTrack(stream *player.Stream, position int64) *ApiTrack {
-	media := stream.Media
-
-	resp := p.newApiResponseStatusMedia(media, position)
+	var requested string
+	if stream.RequestedId.Type() != "" {
+		requested = stream.RequestedId.Uri()
+	}
+	resp := p.newApiResponseStatusMediaAs(requested, stream.Media, position)
 
 	// The file is what actually got decoded, so report from it rather than from
 	// the requested bitrate: they differ whenever the preferred format was not
@@ -288,18 +314,38 @@ func (p *AppPlayer) newApiResponseStatusTrack(stream *player.Stream, position in
 	return resp
 }
 
+// newApiResponseStatusMediaAs describes media under the uri it was asked for.
+//
+// Spotify relinks a track that is not available in the user's country to an
+// alternative with the same recording but another id, and the media then
+// carries the alternative's gid (see the player's getUnrestrictedTrack). The
+// context, the queue and the user's library still name the track by the id
+// they hold, so reporting the alternative would leave a client unable to find
+// the playing track among them. An empty uri keeps the media's own.
+func (p *AppPlayer) newApiResponseStatusMediaAs(uri string, media *librespot.Media, position int64) *ApiTrack {
+	resp := p.newApiResponseStatusMedia(media, position)
+	if uri != "" {
+		resp.Uri = uri
+	}
+	return resp
+}
+
+// newApiResponseStatusMedia describes cached or playing media. Fields are read
+// through the getters, as the service may leave any of them out.
 func (p *AppPlayer) newApiResponseStatusMedia(media *librespot.Media, position int64) *ApiTrack {
 	if media.IsTrack() {
 		track := media.Track()
 
-		var artists []string
+		artists := make([]string, 0, len(track.Artist))
 		for _, a := range track.Artist {
-			artists = append(artists, *a.Name)
+			// A nameless artist's "" is kept: artist_uris pair with
+			// artist_names by index.
+			artists = append(artists, a.GetName())
 		}
 
-		albumCoverId := getBestImageIdForSize(track.Album.Cover, p.app.cfg.ImageSize)
-		if albumCoverId == nil && track.Album.CoverGroup != nil {
-			albumCoverId = getBestImageIdForSize(track.Album.CoverGroup.Image, p.app.cfg.ImageSize)
+		albumCoverId := getBestImageIdForSize(track.GetAlbum().GetCover(), p.app.cfg.ImageSize)
+		if albumCoverId == nil {
+			albumCoverId = getBestImageIdForSize(track.GetAlbum().GetCoverGroup().GetImage(), p.app.cfg.ImageSize)
 		}
 
 		artistUris := make([]string, 0, len(track.Artist))
@@ -308,39 +354,54 @@ func (p *AppPlayer) newApiResponseStatusMedia(media *librespot.Media, position i
 		}
 
 		return &ApiTrack{
-			Uri:           librespot.SpotifyIdFromGid(librespot.SpotifyIdTypeTrack, track.Gid).Uri(),
-			Name:          *track.Name,
+			Uri:           gidUri(librespot.SpotifyIdTypeTrack, track.GetGid()),
+			Name:          track.GetName(),
 			ArtistNames:   artists,
 			ArtistUris:    artistUris,
-			AlbumName:     *track.Album.Name,
-			AlbumUri:      gidUri(librespot.SpotifyIdTypeAlbum, track.Album.GetGid()),
+			AlbumName:     track.GetAlbum().GetName(),
+			AlbumUri:      gidUri(librespot.SpotifyIdTypeAlbum, track.GetAlbum().GetGid()),
 			AlbumCoverUrl: p.prodInfo.ImageUrl(albumCoverId),
 			Position:      position,
-			Duration:      int(*track.Duration),
-			ReleaseDate:   track.Album.Date.String(),
-			TrackNumber:   int(*track.Number),
-			DiscNumber:    int(*track.DiscNumber),
+			Duration:      int(track.GetDuration()),
+			ReleaseDate:   releaseDate(track.GetAlbum().GetDate()),
+			TrackNumber:   int(track.GetNumber()),
+			DiscNumber:    int(track.GetDiscNumber()),
 		}
 	} else {
 		episode := media.Episode()
 
-		albumCoverId := getBestImageIdForSize(episode.CoverImage.Image, p.app.cfg.ImageSize)
+		albumCoverId := getBestImageIdForSize(episode.GetCoverImage().GetImage(), p.app.cfg.ImageSize)
+
+		// The show stands for the artist.
+		artists := []string{}
+		if show := episode.GetShow().GetName(); show != "" {
+			artists = append(artists, show)
+		}
 
 		return &ApiTrack{
-			Uri:           librespot.SpotifyIdFromGid(librespot.SpotifyIdTypeEpisode, episode.Gid).Uri(),
-			Name:          *episode.Name,
-			ArtistNames:   []string{*episode.Show.Name},
+			Uri:           gidUri(librespot.SpotifyIdTypeEpisode, episode.GetGid()),
+			Name:          episode.GetName(),
+			ArtistNames:   artists,
 			ArtistUris:    []string{},
-			AlbumName:     *episode.Show.Name,
-			AlbumUri:      gidUri(librespot.SpotifyIdTypeShow, episode.Show.GetGid()),
+			AlbumName:     episode.GetShow().GetName(),
+			AlbumUri:      gidUri(librespot.SpotifyIdTypeShow, episode.GetShow().GetGid()),
 			AlbumCoverUrl: p.prodInfo.ImageUrl(albumCoverId),
 			Position:      position,
-			Duration:      int(*episode.Duration),
+			Duration:      int(episode.GetDuration()),
 			ReleaseDate:   "",
 			TrackNumber:   0,
 			DiscNumber:    0,
 		}
 	}
+}
+
+// releaseDate describes an album's date, or "" when the metadata has none
+// (the message's String would say "<nil>").
+func releaseDate(date *metadatapb.Date) string {
+	if date == nil {
+		return ""
+	}
+	return date.String()
 }
 
 // gidUri turns a metadata gid into a URI of the given type, or "" when the
@@ -491,6 +552,10 @@ func (s *ConcreteApiServer) handleRequest(req ApiRequest, w http.ResponseWriter)
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		case errors.Is(resp.err, ErrTooManyRequests):
+			var rateLimit *spclient.RateLimitedError
+			if errors.As(resp.err, &rateLimit) {
+				w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(rateLimit.RetryAfter.Seconds())))))
+			}
 			w.WriteHeader(http.StatusTooManyRequests)
 			return
 		case errors.Is(resp.err, ErrSuperseded), errors.Is(resp.err, ErrLoaderBusy), errors.Is(resp.err, spclient.ErrPlaylistConflict),
@@ -502,6 +567,10 @@ func (s *ConcreteApiServer) handleRequest(req ApiRequest, w http.ResponseWriter)
 			return
 		case errors.Is(resp.err, ErrBadRequest), errors.Is(resp.err, tracks.ErrNoUpcoming), errors.Is(resp.err, ErrNoContext):
 			w.WriteHeader(http.StatusBadRequest)
+			return
+		case errors.Is(resp.err, ErrRemote):
+			s.log.WithError(resp.err).Warnf("failed handling request %s", req.Type)
+			w.WriteHeader(http.StatusBadGateway)
 			return
 		default:
 			s.log.WithError(resp.err).Errorf("failed handling request %s", req.Type)
@@ -544,6 +613,30 @@ func (s *ConcreteApiServer) GetRoot(w http.ResponseWriter, _ *http.Request) {
 	s.handleRequest(ApiRequest{Type: ApiRequestTypeRoot}, w)
 }
 
+func (s *ConcreteApiServer) GetConnectDevices(w http.ResponseWriter, _ *http.Request) {
+	s.handleRequest(ApiRequest{Type: ApiRequestTypeConnectDevices}, w)
+}
+
+func (s *ConcreteApiServer) ConnectTransfer(w http.ResponseWriter, r *http.Request) {
+	var data ApiConnectTransfer
+	if err := jsonDecode(r, &data); err != nil || data.DeviceId == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+
+	s.handleRequest(ApiRequest{Type: ApiRequestTypeConnectTransfer, Data: data}, w)
+}
+
+func (s *ConcreteApiServer) ConnectCommand(w http.ResponseWriter, r *http.Request) {
+	var data ApiConnectCommand
+	if err := jsonDecode(r, &data); err != nil || data.DeviceId == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+
+	s.handleRequest(ApiRequest{Type: ApiRequestTypeConnectCommand, Data: data}, w)
+}
+
 func (s *ConcreteApiServer) GetStatus(w http.ResponseWriter, _ *http.Request) {
 	s.handleRequest(ApiRequest{Type: ApiRequestTypeStatus}, w)
 }
@@ -573,18 +666,88 @@ const (
 	libraryPlaylistsMaxLimit     = 500
 )
 
-func (s *ConcreteApiServer) GetLibraryPlaylists(w http.ResponseWriter, r *http.Request, params GetLibraryPlaylistsParams) {
+// handleLibraryPage validates the paging of a library listing and forwards it.
+func (s *ConcreteApiServer) handleLibraryPage(w http.ResponseWriter, r *http.Request, typ ApiRequestType, offset, limit int) {
 	// The generated params cannot tell an absent limit from limit=0.
 	if !r.URL.Query().Has("limit") {
-		params.Limit = libraryPlaylistsDefaultLimit
+		limit = libraryPlaylistsDefaultLimit
 	}
 
-	if params.Offset < 0 || params.Limit < 1 || params.Limit > libraryPlaylistsMaxLimit {
+	if offset < 0 || limit < 1 || limit > libraryPlaylistsMaxLimit {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 
-	s.handleRequest(ApiRequest{Type: ApiRequestTypeLibraryPlaylists, Data: ApiRequestDataLibraryPlaylists{Offset: params.Offset, Limit: params.Limit}}, w)
+	s.handleRequest(ApiRequest{Type: typ, Data: ApiRequestDataLibraryPage{Offset: offset, Limit: limit}}, w)
+}
+
+func (s *ConcreteApiServer) GetLibraryPlaylists(w http.ResponseWriter, r *http.Request, params GetLibraryPlaylistsParams) {
+	s.handleLibraryPage(w, r, ApiRequestTypeLibraryPlaylists, params.Offset, params.Limit)
+}
+
+func (s *ConcreteApiServer) GetLibraryAlbums(w http.ResponseWriter, r *http.Request, params GetLibraryAlbumsParams) {
+	s.handleLibraryPage(w, r, ApiRequestTypeLibraryAlbums, params.Offset, params.Limit)
+}
+
+func (s *ConcreteApiServer) GetLibraryArtists(w http.ResponseWriter, r *http.Request, params GetLibraryArtistsParams) {
+	s.handleLibraryPage(w, r, ApiRequestTypeLibraryArtists, params.Offset, params.Limit)
+}
+
+// Bounds of the search endpoints, as the spec states them.
+const (
+	searchMaxQueryLength          = 200
+	searchDefaultLimit            = 20
+	searchMaxLimit                = 50
+	searchSuggestionsDefaultLimit = 10
+	searchSuggestionsMaxLimit     = 30
+)
+
+// handleSearch forwards a search whose query is 1 to searchMaxQueryLength
+// characters once trimmed, with the offset and limit in range and within the
+// results pathfinder pages through.
+func (s *ConcreteApiServer) handleSearch(w http.ResponseWriter, r *http.Request, typ ApiRequestType, q string, offset, limit, defaultLimit, maxLimit int) {
+	query := strings.TrimSpace(q)
+	n := utf8.RuneCountInString(query)
+
+	// The generated params cannot tell an absent limit from limit=0.
+	if !r.URL.Query().Has("limit") {
+		limit = defaultLimit
+	}
+
+	if n == 0 || n > searchMaxQueryLength || offset < 0 || limit < 1 || limit > maxLimit || offset+limit > searchMaxResults {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+
+	s.handleRequest(ApiRequest{Type: typ, Data: ApiRequestDataSearch{Query: query, Offset: offset, Limit: limit}}, w)
+}
+
+func (s *ConcreteApiServer) GetSearchTracks(w http.ResponseWriter, r *http.Request, params GetSearchTracksParams) {
+	s.handleSearch(w, r, ApiRequestTypeSearchTracks, params.Q, params.Offset, params.Limit, searchDefaultLimit, searchMaxLimit)
+}
+
+func (s *ConcreteApiServer) GetSearchAlbums(w http.ResponseWriter, r *http.Request, params GetSearchAlbumsParams) {
+	s.handleSearch(w, r, ApiRequestTypeSearchAlbums, params.Q, params.Offset, params.Limit, searchDefaultLimit, searchMaxLimit)
+}
+
+func (s *ConcreteApiServer) GetSearchArtists(w http.ResponseWriter, r *http.Request, params GetSearchArtistsParams) {
+	s.handleSearch(w, r, ApiRequestTypeSearchArtists, params.Q, params.Offset, params.Limit, searchDefaultLimit, searchMaxLimit)
+}
+
+func (s *ConcreteApiServer) GetSearchPlaylists(w http.ResponseWriter, r *http.Request, params GetSearchPlaylistsParams) {
+	s.handleSearch(w, r, ApiRequestTypeSearchPlaylists, params.Q, params.Offset, params.Limit, searchDefaultLimit, searchMaxLimit)
+}
+
+func (s *ConcreteApiServer) GetSearchShows(w http.ResponseWriter, r *http.Request, params GetSearchShowsParams) {
+	s.handleSearch(w, r, ApiRequestTypeSearchShows, params.Q, params.Offset, params.Limit, searchDefaultLimit, searchMaxLimit)
+}
+
+func (s *ConcreteApiServer) GetSearchEpisodes(w http.ResponseWriter, r *http.Request, params GetSearchEpisodesParams) {
+	s.handleSearch(w, r, ApiRequestTypeSearchEpisodes, params.Q, params.Offset, params.Limit, searchDefaultLimit, searchMaxLimit)
+}
+
+func (s *ConcreteApiServer) GetSearchSuggestions(w http.ResponseWriter, r *http.Request, params GetSearchSuggestionsParams) {
+	s.handleSearch(w, r, ApiRequestTypeSearchSuggestions, params.Q, 0, params.Limit, searchSuggestionsDefaultLimit, searchSuggestionsMaxLimit)
 }
 
 // maxLibraryUris caps how many items one library request may name.
@@ -667,7 +830,11 @@ func (s *ConcreteApiServer) PlaylistRemoveTrack(w http.ResponseWriter, r *http.R
 
 func (s *ConcreteApiServer) PlaylistCreate(w http.ResponseWriter, r *http.Request) {
 	var data ApiPlaylistCreate
-	if err := jsonDecode(r, &data); err != nil || strings.TrimSpace(data.Name) == "" {
+	if err := jsonDecode(r, &data); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if data.Name = strings.TrimSpace(data.Name); data.Name == "" {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -748,8 +915,15 @@ func (s *ConcreteApiServer) PlayerStop(w http.ResponseWriter, _ *http.Request) {
 	s.handleRequest(ApiRequest{Type: ApiRequestTypeStop}, w)
 }
 
-func (s *ConcreteApiServer) PlayerPrev(w http.ResponseWriter, _ *http.Request) {
-	s.handleRequest(ApiRequest{Type: ApiRequestTypePrev}, w)
+func (s *ConcreteApiServer) PlayerPrev(w http.ResponseWriter, r *http.Request) {
+	// The body used to be ignored: one that does not parse gets the default
+	// rather than a 400.
+	var data ApiPrev
+	if err := jsonDecode(r, &data); err != nil {
+		data = ApiPrev{}
+	}
+
+	s.handleRequest(ApiRequest{Type: ApiRequestTypePrev, Data: data}, w)
 }
 
 func (s *ConcreteApiServer) PlayerGetVolume(w http.ResponseWriter, _ *http.Request) {
@@ -980,6 +1154,7 @@ func (s *ConcreteApiServer) serve() {
 		AllowedOrigins:      []string{s.allowOrigin},
 		AllowPrivateNetwork: true,
 		AllowCredentials:    true,
+		ExposedHeaders:      []string{"Retry-After"},
 	})
 
 	var err error

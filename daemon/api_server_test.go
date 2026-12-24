@@ -12,11 +12,13 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 	librespot "github.com/devgianlu/go-librespot"
+	"github.com/devgianlu/go-librespot/player"
 	"github.com/devgianlu/go-librespot/spclient"
 	"github.com/devgianlu/go-librespot/tracks"
 	"github.com/stretchr/testify/require"
@@ -151,13 +153,25 @@ var endpointMethods = map[string][]string{
 	"/player/repeat_track":            {http.MethodPost},
 	"/player/shuffle_context":         {http.MethodPost},
 	"/player/add_to_queue":            {http.MethodPost},
+	"/player/queue":                   {http.MethodGet},
 	"/player/output":                  {http.MethodPost},
 	"/context/tracks":                 {http.MethodGet},
 	"/library/playlists":              {http.MethodGet},
+	"/library/albums":                 {http.MethodGet},
+	"/library/artists":                {http.MethodGet},
 	"/library/liked":                  {http.MethodGet, http.MethodPost},
 	"/library/playlists/add_tracks":   {http.MethodPost},
 	"/library/playlists/remove_track": {http.MethodPost},
+	"/library/playlists/remove":       {http.MethodPost},
+	"/library/playlists/create":       {http.MethodPost},
 	"/library/playlists/contains":     {http.MethodGet},
+	"/search/tracks":                  {http.MethodGet},
+	"/search/albums":                  {http.MethodGet},
+	"/search/artists":                 {http.MethodGet},
+	"/search/playlists":               {http.MethodGet},
+	"/search/shows":                   {http.MethodGet},
+	"/search/episodes":                {http.MethodGet},
+	"/search/suggestions":             {http.MethodGet},
 }
 
 func TestApiRejectsWrongMethod(t *testing.T) {
@@ -374,7 +388,6 @@ func TestApiSimpleCommands(t *testing.T) {
 		"/player/pause":     ApiRequestTypePause,
 		"/player/playpause": ApiRequestTypePlayPause,
 		"/player/stop":      ApiRequestTypeStop,
-		"/player/prev":      ApiRequestTypePrev,
 		"/token":            ApiRequestTypeToken,
 	} {
 		t.Run(path, func(t *testing.T) {
@@ -452,6 +465,45 @@ func TestApiNext(t *testing.T) {
 		require.Equal(t, http.StatusOK, resp.StatusCode)
 		require.Nil(t, ts.request().Data.(ApiNext).Uri)
 	})
+}
+
+func TestApiPrev(t *testing.T) {
+	t.Run("without seeking", func(t *testing.T) {
+		ts := newTestServer(t, okReply)
+
+		ts.do(http.MethodPost, "/player/prev", map[string]any{"allow_seeking": false})
+
+		req := ts.request()
+		require.Equal(t, ApiRequestTypePrev, req.Type)
+		data := req.Data.(ApiPrev)
+		require.NotNil(t, data.AllowSeeking)
+		require.False(t, *data.AllowSeeking)
+	})
+
+	t.Run("without a body", func(t *testing.T) {
+		ts := newTestServer(t, okReply)
+
+		resp := ts.do(http.MethodPost, "/player/prev", nil)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Nil(t, ts.request().Data.(ApiPrev).AllowSeeking, "absent: seeking allowed, as before")
+	})
+
+	// Prev used to ignore its body, so one that does not parse gets the default.
+	for name, body := range map[string]string{
+		"invalid json": "{not json",
+		"form data":    "allow_seeking=false",
+		"mistyped":     `{"allow_seeking":"true"}`,
+	} {
+		t.Run("falls back to the default on "+name, func(t *testing.T) {
+			ts := newTestServer(t, okReply)
+
+			resp := ts.do(http.MethodPost, "/player/prev", body)
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			req := ts.request()
+			require.Equal(t, ApiRequestTypePrev, req.Type)
+			require.Nil(t, req.Data.(ApiPrev).AllowSeeking)
+		})
+	}
 }
 
 func TestApiSeek(t *testing.T) {
@@ -675,7 +727,7 @@ func TestApiLibraryPlaylists(t *testing.T) {
 
 		req := ts.request()
 		require.Equal(t, ApiRequestTypeLibraryPlaylists, req.Type)
-		require.Equal(t, ApiRequestDataLibraryPlaylists{Offset: 0, Limit: 50}, req.Data)
+		require.Equal(t, ApiRequestDataLibraryPage{Offset: 0, Limit: 50}, req.Data)
 	})
 
 	t.Run("forwards the paging", func(t *testing.T) {
@@ -683,7 +735,7 @@ func TestApiLibraryPlaylists(t *testing.T) {
 
 		resp := ts.do(http.MethodGet, "/library/playlists?offset=20&limit=500", nil)
 		require.Equal(t, http.StatusOK, resp.StatusCode)
-		require.Equal(t, ApiRequestDataLibraryPlaylists{Offset: 20, Limit: 500}, ts.request().Data)
+		require.Equal(t, ApiRequestDataLibraryPage{Offset: 20, Limit: 500}, ts.request().Data)
 	})
 
 	for _, query := range []string{"limit=0", "limit=501", "offset=-1", "limit=abc"} {
@@ -710,6 +762,118 @@ func TestApiLibraryPlaylists(t *testing.T) {
 		require.JSONEq(t, `{"total":1,"offset":0,"limit":50,"items":[{
 			"uri":"spotify:playlist:xxx","name":"Mix","description":"","owner_username":"",
 			"length":0,"image_url":null,"collaborative":false,"can_edit":false,"folder":[]}]}`, body(t, resp))
+	})
+}
+
+func TestApiLibraryAlbumsAndArtists(t *testing.T) {
+	for path, typ := range map[string]ApiRequestType{
+		"/library/albums":  ApiRequestTypeLibraryAlbums,
+		"/library/artists": ApiRequestTypeLibraryArtists,
+	} {
+		t.Run(path, func(t *testing.T) {
+			ts := newTestServer(t, okReply)
+
+			resp := ts.do(http.MethodGet, path+"?offset=5&limit=10", nil)
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			req := ts.request()
+			require.Equal(t, typ, req.Type)
+			require.Equal(t, ApiRequestDataLibraryPage{Offset: 5, Limit: 10}, req.Data)
+
+			resp = ts.do(http.MethodGet, path+"?limit=0", nil)
+			require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+			ts.requireNoRequest()
+		})
+	}
+}
+
+func TestApiSearch(t *testing.T) {
+	for path, typ := range map[string]ApiRequestType{
+		"/search/tracks":    ApiRequestTypeSearchTracks,
+		"/search/albums":    ApiRequestTypeSearchAlbums,
+		"/search/artists":   ApiRequestTypeSearchArtists,
+		"/search/playlists": ApiRequestTypeSearchPlaylists,
+		"/search/shows":     ApiRequestTypeSearchShows,
+		"/search/episodes":  ApiRequestTypeSearchEpisodes,
+	} {
+		t.Run(path, func(t *testing.T) {
+			ts := newTestServer(t, okReply)
+
+			resp := ts.do(http.MethodGet, path+"?q=%20daft%20punk%20&offset=5&limit=10", nil)
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			req := ts.request()
+			require.Equal(t, typ, req.Type)
+			require.Equal(t, ApiRequestDataSearch{Query: "daft punk", Offset: 5, Limit: 10}, req.Data)
+
+			resp = ts.do(http.MethodGet, path+"?q=x", nil)
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			require.Equal(t, ApiRequestDataSearch{Query: "x", Limit: searchDefaultLimit}, ts.request().Data)
+		})
+	}
+
+	t.Run("suggestions", func(t *testing.T) {
+		ts := newTestServer(t, okReply)
+
+		resp := ts.do(http.MethodGet, "/search/suggestions?q=daft%20p&limit=30", nil)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		req := ts.request()
+		require.Equal(t, ApiRequestTypeSearchSuggestions, req.Type)
+		require.Equal(t, ApiRequestDataSearch{Query: "daft p", Limit: 30}, req.Data)
+
+		resp = ts.do(http.MethodGet, "/search/suggestions?q=daft", nil)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Equal(t, ApiRequestDataSearch{Query: "daft", Limit: searchSuggestionsDefaultLimit}, ts.request().Data)
+	})
+
+	longest := strings.Repeat("é", searchMaxQueryLength)
+	for _, path := range []string{
+		"/search/tracks", "/search/tracks?q=", "/search/tracks?q=%20%20", "/search/tracks?q=" + longest + "x",
+		"/search/tracks?q=x&limit=0", "/search/tracks?q=x&limit=51", "/search/tracks?q=x&offset=-1",
+		"/search/tracks?q=x&limit=abc", "/search/tracks?q=x&offset=951&limit=50",
+		"/search/suggestions?q=x&limit=31", "/search/suggestions?q=",
+	} {
+		t.Run("rejects "+path, func(t *testing.T) {
+			ts := newTestServer(t, okReply)
+
+			resp := ts.do(http.MethodGet, path, nil)
+			require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+			ts.requireNoRequest()
+		})
+	}
+
+	t.Run("accepts the last page pathfinder serves", func(t *testing.T) {
+		ts := newTestServer(t, okReply)
+
+		resp := ts.do(http.MethodGet, "/search/tracks?q=x&offset=950&limit=50", nil)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Equal(t, ApiRequestDataSearch{Query: "x", Offset: 950, Limit: 50}, ts.request().Data)
+	})
+
+	t.Run("accepts the longest query", func(t *testing.T) {
+		ts := newTestServer(t, okReply)
+
+		resp := ts.do(http.MethodGet, "/search/albums?q="+longest, nil)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Equal(t, longest, ts.request().Data.(ApiRequestDataSearch).Query)
+	})
+
+	t.Run("rate limited, with the advised wait", func(t *testing.T) {
+		ts := newTestServer(t, func(ApiRequest) (any, error) {
+			return nil, fmt.Errorf("%w: %w", ErrTooManyRequests, &spclient.RateLimitedError{RetryAfter: 2500 * time.Millisecond})
+		})
+
+		resp := ts.do(http.MethodGet, "/search/tracks?q=x", nil)
+		require.Equal(t, http.StatusTooManyRequests, resp.StatusCode)
+		require.Equal(t, "3", resp.Header.Get("Retry-After"))
+	})
+
+	t.Run("serialises an empty page", func(t *testing.T) {
+		ts := newTestServer(t, func(ApiRequest) (any, error) {
+			return &ApiSearchAlbums{Total: 0, Offset: 0, Limit: 20, Items: []ApiLibraryAlbum{}}, nil
+		})
+
+		resp := ts.do(http.MethodGet, "/search/albums?q=x", nil)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.JSONEq(t, `{"total":0,"offset":0,"limit":20,"items":[]}`, body(t, resp))
 	})
 }
 
@@ -855,6 +1019,64 @@ func TestApiPlaylistRemoveTrack(t *testing.T) {
 	})
 }
 
+func TestApiPlaylistCreate(t *testing.T) {
+	t.Run("forwards the trimmed name and answers the uri", func(t *testing.T) {
+		ts := newTestServer(t, func(ApiRequest) (any, error) {
+			return &ApiPlaylistCreated{Uri: "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"}, nil
+		})
+
+		resp := ts.do(http.MethodPost, "/library/playlists/create", map[string]any{"name": "  Road Trip "})
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.JSONEq(t, `{"uri":"spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"}`, body(t, resp))
+		require.Equal(t, "Road Trip", ts.request().Data.(ApiPlaylistCreate).Name)
+	})
+
+	for name, payload := range map[string]any{
+		"an empty name": map[string]any{"name": " "},
+		"no name":       map[string]any{},
+	} {
+		t.Run("rejects "+name, func(t *testing.T) {
+			ts := newTestServer(t, okReply)
+
+			resp := ts.do(http.MethodPost, "/library/playlists/create", payload)
+			require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+			ts.requireNoRequest()
+		})
+	}
+}
+
+func TestApiPlaylistRemove(t *testing.T) {
+	t.Run("forwards the playlist", func(t *testing.T) {
+		ts := newTestServer(t, okReply)
+
+		resp := ts.do(http.MethodPost, "/library/playlists/remove", map[string]any{"playlist_uri": "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"})
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Equal(t, "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", ts.request().Data.(ApiPlaylistRemove).PlaylistUri)
+	})
+
+	for name, payload := range map[string]any{
+		"album":   map[string]any{"playlist_uri": "spotify:album:37i9dQZF1DXcBWIGoYBM5M"},
+		"missing": map[string]any{},
+	} {
+		t.Run("rejects "+name, func(t *testing.T) {
+			ts := newTestServer(t, okReply)
+
+			resp := ts.do(http.MethodPost, "/library/playlists/remove", payload)
+			require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+			ts.requireNoRequest()
+		})
+	}
+
+	t.Run("maps a playlist outside the library to 404", func(t *testing.T) {
+		ts := newTestServer(t, func(ApiRequest) (any, error) {
+			return nil, fmt.Errorf("failed removing playlist from library: %w", ErrNotFound)
+		})
+
+		resp := ts.do(http.MethodPost, "/library/playlists/remove", map[string]any{"playlist_uri": "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"})
+		require.Equal(t, http.StatusNotFound, resp.StatusCode)
+	})
+}
+
 func TestApiPlaylistContains(t *testing.T) {
 	ts := newTestServer(t, func(ApiRequest) (any, error) {
 		return &ApiPlaylistContains{Items: []ApiPlaylistContainsState{{Uri: "spotify:track:4uLU6hMCjMI75M1A2tKUQC", Contained: true}}}, nil
@@ -995,6 +1217,34 @@ func TestAnswerWithoutSession(t *testing.T) {
 	resp = ts.do(http.MethodGet, "/status", nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.Contains(t, body(t, resp), "someone")
+}
+
+// A volume set while there is no session is kept for the next one, so its first
+// state carries the real level instead of a placeholder.
+func TestAnswerWithoutSessionTakesVolume(t *testing.T) {
+	ts := newTestServer(t, nil)
+	app, saves := newVolumeTestApp(t, &Config{VolumeSteps: 100, InitialVolume: 100}, nil)
+	app.server = ts.server
+
+	stop := app.answerWithoutSession(context.Background())
+	t.Cleanup(stop)
+
+	resp := ts.do(http.MethodGet, "/player/volume", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.JSONEq(t, `{"value": 100, "max": 100}`, body(t, resp), "nothing set yet: initial_volume")
+
+	resp = ts.do(http.MethodPost, "/player/volume", map[string]any{"volume": 37})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	requireSaved(t, saves, player.MaxStateVolume*37/100)
+
+	resp = ts.do(http.MethodPost, "/player/volume", map[string]any{"volume": -5, "relative": true})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	requireSaved(t, saves, player.MaxStateVolume*32/100)
+
+	require.Equal(t, uint32(player.MaxStateVolume*32/100), app.sessionVolume())
+	resp = ts.do(http.MethodGet, "/player/volume", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.JSONEq(t, `{"value": 32, "max": 100}`, body(t, resp))
 }
 
 func TestApiUnknownPathIsNotFound(t *testing.T) {

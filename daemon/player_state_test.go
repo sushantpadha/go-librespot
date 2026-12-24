@@ -9,6 +9,7 @@ import (
 	"time"
 
 	librespot "github.com/devgianlu/go-librespot"
+	"github.com/devgianlu/go-librespot/player"
 	connectpb "github.com/devgianlu/go-librespot/proto/spotify/connectstate"
 	metadatapb "github.com/devgianlu/go-librespot/proto/spotify/metadata"
 	"github.com/devgianlu/go-librespot/spclient"
@@ -288,4 +289,45 @@ func TestStateRetryDelayBacksOff(t *testing.T) {
 	}
 
 	require.GreaterOrEqual(t, prev, statePutMaxBackoff*4/5, "backoff should reach the cap")
+}
+
+// Under external volume the first state carries the level the app holds, not a
+// placeholder a controller would step its buttons from.
+func TestInitStateVolume(t *testing.T) {
+	held := uint32(player.MaxStateVolume * 37 / 100)
+
+	p := &AppPlayer{app: &App{cfg: &Config{ExternalVolume: true, VolumeSteps: 100}, volume: &held}}
+	p.initState()
+	require.Equal(t, held, p.state.device.Volume)
+
+	p = &AppPlayer{app: &App{cfg: &Config{VolumeSteps: 100}, volume: &held}}
+	p.initState()
+	require.Equal(t, uint32(player.MaxStateVolume), p.state.device.Volume,
+		"without external volume the session sets its own level once the dealer connects")
+}
+
+// A playback id only means something alongside its track: the official
+// clients read the track through it, and Spotify for Android crashes on a
+// state that has the id but no track (#434).
+func TestClearTrackDropsPlaybackIdWithTheTrack(t *testing.T) {
+	p := newTestAppPlayer(t)
+	p.state.player.Track = &connectpb.ProvidedTrack{Uri: "spotify:track:abc"}
+	p.state.player.PlaybackId = "0123456789abcdef"
+
+	p.state.clearTrack()
+
+	req := p.buildStateRequest(connectpb.PutStateReason_PLAYER_STATE_CHANGED)
+	require.Nil(t, req.Device.PlayerState.Track)
+	require.Empty(t, req.Device.PlayerState.PlaybackId, "no track, so no playback id either")
+}
+
+func TestAbandonTransferLeavesNoPlaybackId(t *testing.T) {
+	p := newTestAppPlayer(t)
+	p.state.player.Track = &connectpb.ProvidedTrack{Uri: "spotify:track:abc"}
+	p.state.player.PlaybackId = "0123456789abcdef"
+
+	p.abandonTransfer()
+
+	require.Nil(t, p.state.player.Track)
+	require.Empty(t, p.state.player.PlaybackId)
 }

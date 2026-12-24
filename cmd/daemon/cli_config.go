@@ -65,7 +65,9 @@ type cliConfig struct {
 	ZeroconfInterfacesToAdvertise []string `koanf:"zeroconf_interfaces_to_advertise"`
 	MprisEnabled                  bool     `koanf:"mpris_enabled"`
 	FlacEnabled                   bool     `koanf:"flac_enabled"`
+	DeviceIsGroup                 bool     `koanf:"device_is_group"`
 	PreferFirewallFriendlyPorts   bool     `koanf:"prefer_firewall_friendly_ports"`
+	AccesspointPorts              []int    `koanf:"accesspoint_ports"`
 
 	Server struct {
 		Enabled     bool   `koanf:"enabled"`
@@ -89,6 +91,10 @@ type cliConfig struct {
 		ContextSweep bool `koanf:"context_sweep"`
 		MaxTracks    int  `koanf:"max_tracks"`
 	} `koanf:"metadata"`
+
+	Search struct {
+		Enabled bool `koanf:"enabled"`
+	} `koanf:"search"`
 
 	Credentials struct {
 		Type        string `koanf:"type"`
@@ -140,10 +146,12 @@ func (c *cliConfig) toDaemonConfig() *daemon.Config {
 		ZeroconfBackend:               c.ZeroconfBackend,
 		ZeroconfInterfacesToAdvertise: c.ZeroconfInterfacesToAdvertise,
 
-		FlacEnabled: c.FlacEnabled,
-		ImageSize:   c.Server.ImageSize,
+		FlacEnabled:   c.FlacEnabled,
+		DeviceIsGroup: c.DeviceIsGroup,
+		ImageSize:     c.Server.ImageSize,
 
 		PreferFirewallFriendlyPorts: c.PreferFirewallFriendlyPorts,
+		AccesspointPorts:            c.AccesspointPorts,
 	}
 	dc.Cache.Enabled = c.Cache.Enabled
 	dc.Cache.Dir = c.Cache.Dir
@@ -161,6 +169,7 @@ func (c *cliConfig) toDaemonConfig() *daemon.Config {
 	dc.Metadata.Enabled = c.Metadata.Enabled
 	dc.Metadata.ContextSweep = c.Metadata.ContextSweep
 	dc.Metadata.MaxTracks = c.Metadata.MaxTracks
+	dc.Search.Enabled = c.Search.Enabled
 	dc.Credentials.Type = c.Credentials.Type
 	dc.Credentials.Interactive.CallbackPort = c.Credentials.Interactive.CallbackPort
 	dc.Credentials.SpotifyToken.Username = c.Credentials.SpotifyToken.Username
@@ -227,6 +236,8 @@ func loadCLIConfig(cfg *cliConfig) error {
 		"metadata.enabled":       false,
 		"metadata.context_sweep": false,
 		"metadata.max_tracks":    800,
+
+		"search.enabled": false,
 
 		"zeroconf_backend": "builtin",
 
