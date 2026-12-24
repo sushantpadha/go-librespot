@@ -38,5 +38,5 @@ func (suite *RequestSuite) TestContextResolverRejectsAnEmptyCollection() {
 	})
 
 	_, err := spclient.NewContextResolver(suite.T().Context(), &librespot.NullLogger{}, suite.spclient, &connectpb.Context{Uri: uri})
-	suite.Error(err)
+	suite.ErrorIs(err, spclient.ErrContextEmpty)
 }

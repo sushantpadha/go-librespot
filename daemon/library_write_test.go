@@ -227,3 +227,15 @@ func TestRemovePlaylistFromLibraryRetriesOnceOnConflict(t *testing.T) {
 	require.NoError(t, removePlaylistFromLibrary(t.Context(), spc, "me", testPlaylistUri))
 	require.Len(t, fake.changes, 2)
 }
+
+// An empty playlist has nothing to list, which is an answer and not an error.
+func TestResolveTracksOfAnEmptyPlaylist(t *testing.T) {
+	_, spc := newFakePlaylistService(t)
+	b := sessionBrowser{sp: spc, log: &librespot.NullLogger{}}
+
+	got, err := b.resolveTracks(t.Context(), ApiRequestDataResolveTracks{Uri: testPlaylistUri, Limit: 50})
+	require.NoError(t, err)
+	require.Empty(t, got.Tracks)
+	require.Zero(t, got.Total)
+	require.False(t, got.HasNext)
+}

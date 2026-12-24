@@ -1106,6 +1106,10 @@ func (b sessionBrowser) resolveTracks(ctx context.Context, data ApiRequestDataRe
 	}
 
 	ctxTracks, err := tracks.NewTrackListFromContext(ctx, b.log, b.sp, spotCtx)
+	if errors.Is(err, spclient.ErrContextEmpty) {
+		// An empty playlist has nothing to list, which is not a failure.
+		return &ApiResponseResolveTracks{Uri: data.Uri, Offset: 0, Limit: data.Limit, Tracks: []ApiResponseResolvedTrack{}}, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed creating track list from context: %w", err)
 	}

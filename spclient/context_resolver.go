@@ -3,6 +3,7 @@ package spclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strconv"
@@ -70,6 +71,10 @@ func isItemUri(uri string) bool {
 	return false
 }
 
+// ErrContextEmpty reports a context that resolved to no tracks, such as an
+// empty playlist.
+var ErrContextEmpty = errors.New("context has no tracks")
+
 func NewContextResolver(ctx context.Context, log librespot.Logger, sp *Spclient, spotCtx *connectpb.Context) (_ *ContextResolver, err error) {
 	typ := librespot.InferSpotifyIdTypeFromContext(spotCtx)
 	if typ == librespot.SpotifyIdTypeUnknown {
@@ -103,7 +108,7 @@ func NewContextResolver(ctx context.Context, log librespot.Logger, sp *Spclient,
 		// Context resolve answers a bare track or episode uri with no pages:
 		// such a context is that one item.
 		if !isItemUri(spotCtx.Uri) {
-			return nil, fmt.Errorf("context %s has no tracks", spotCtx.Uri)
+			return nil, fmt.Errorf("context %s: %w", spotCtx.Uri, ErrContextEmpty)
 		}
 		spotCtx.Pages = []*connectpb.ContextPage{{
 			Tracks: []*connectpb.ContextTrack{{Uri: spotCtx.Uri, Metadata: map[string]string{}}},
